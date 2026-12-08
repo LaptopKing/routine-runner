@@ -8,6 +8,7 @@ OS-scheduled multi-pass maintenance, real-world E2E verification, ScriptAnything
 - `quadrel` (`/home/strider/projects/quadrel`) — (`cli-dx`, `web-ui`, `ux`, `discord-ux`, `pipeline-dx`)
 - `code-audit` (`/home/strider/projects/code-audit`) — (`cli-dx`, `tui-ux`, `installer-dx`)
 - `code-performance` (`/home/strider/projects/code-performance`) — (`cli-dx`, `tui-ux`, `workflow-dx`)
+- `code-legal` (`/home/strider/projects/code-legal`) — (`cli-dx`, `scanner-accuracy`, `compliance-ux`)
 - `script-anything` (`/home/strider/projects/script-anything`) — Special focus (`cli-dx`, `skill-ux`, `cross-platform-dx`, `benchmark-e2e`)
 
 ## Daily Schedule (`systemd --user`)

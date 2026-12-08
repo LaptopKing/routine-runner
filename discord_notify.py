@@ -457,7 +457,7 @@ def build_daily_rollup_embed(date_str: str, pass_records: list[dict[str, Any]]) 
     return sanitize_embed(
         {
             "title": header,
-            "description": "End-of-day consolidated summary across all 6 priority projects (`cephalo`, `getmynews`, `quadrel`, `code-audit`, `code-performance`, `script-anything`).",
+            "description": "End-of-day consolidated summary across all 7 priority projects (`cephalo`, `getmynews`, `quadrel`, `code-audit`, `code-performance`, `code-legal`, `script-anything`).",
             "color": color,
             "fields": fields,
             "footer": {

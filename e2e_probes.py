@@ -614,6 +614,56 @@ def probe_code_performance() -> dict[str, Any]:
     }
 
 
+def probe_code_legal() -> dict[str, Any]:
+    """Run code-legal unit tests plus real fixture-repo scan & invalid-scope DX checks."""
+    root = PRIORITY_PROJECTS["code-legal"].path
+    checks: list[dict[str, Any]] = []
+    notes: list[str] = []
+
+    ut = run_cmd(["python3", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_*.py"], cwd=root, timeout=60)
+    ut_tail = (ut["stderr"] or ut["stdout"]).strip().splitlines()
+    checks.append(_check_result("unittest-suite", ut["returncode"] == 0, ut_tail[-1] if ut_tail else ""))
+
+    fixture = _create_scanner_fixture_repo()
+    try:
+        (fixture / "package.json").write_text('{"name":"legal-fixture","dependencies":{"gplpkg":"1.0.0"}}\n', encoding="utf-8")
+        (fixture / "package-lock.json").write_text(
+            json.dumps({"packages": {"node_modules/gplpkg": {"license": "GPL-3.0"}}}),
+            encoding="utf-8",
+        )
+        (fixture / "src" / "tracker.py").write_text("from playwright.sync_api import sync_playwright\nposthog = 'sdk'\n", encoding="utf-8")
+
+        sc = run_cmd(["python3", "scripts/scan.py", str(fixture)], cwd=root, timeout=60)
+        facts_path = Path(sc["stdout"].strip().splitlines()[-1]) if sc["stdout"].strip() else Path()
+        facts_ok = sc["returncode"] == 0 and facts_path.is_file() and facts_path.with_name("leads.txt").is_file()
+        detail = str(facts_path) if facts_ok else sc["stderr"][:140]
+        if facts_ok:
+            facts = json.loads(facts_path.read_text(encoding="utf-8"))
+            has_gpl = any(d.get("license") == "GPL-3.0" for d in facts.get("dependency_license_risks", []))
+            missing_lic = facts.get("project_files", {}).get("license") == []
+            has_hits = len(facts.get("code_hits", [])) >= 2
+            facts_ok = has_gpl and missing_lic and has_hits
+            detail = f"gpl={has_gpl} missing_lic={missing_lic} hits={len(facts.get('code_hits', []))}"
+        checks.append(_check_result("fixture-scan-e2e", facts_ok, detail))
+
+        bad = run_cmd(["python3", "scripts/scan.py", str(fixture / "does_not_exist")], cwd=root, timeout=20)
+        bad_ok = bad["returncode"] != 0 and "Traceback (most recent call last)" not in bad["stderr"]
+        checks.append(_check_result("invalid-scope-dx", bad_ok, f"rc={bad['returncode']}"))
+    finally:
+        shutil.rmtree(fixture, ignore_errors=True)
+
+    passed_count = sum(1 for c in checks if c["passed"])
+    return {
+        "project": "code-legal",
+        "ok": passed_count == len(checks),
+        "passed": passed_count,
+        "total": len(checks),
+        "checks": checks,
+        "notes": notes[:8],
+        "screenshots": [],
+    }
+
+
 def probe_script_anything() -> dict[str, Any]:
     """Run ScriptAnything pytest suite, Tier A Token/Time/Precision benchmark, and CLI/installer DX checks."""
     root = PRIORITY_PROJECTS["script-anything"].path
@@ -734,6 +784,7 @@ def run_all_e2e_probes(
         "quadrel": lambda: probe_quadrel(screenshots_dir, persona_mode),
         "code-audit": probe_code_audit,
         "code-performance": probe_code_performance,
+        "code-legal": probe_code_legal,
         "script-anything": probe_script_anything,
     }
     selected = projects_subset or list(PRIORITY_PROJECTS.keys())
@@ -841,7 +892,7 @@ def run_quick_repo_tests(project_name: str) -> dict[str, Any]:
         )
     elif project_name == "quadrel":
         res = run_cmd([str(root / ".venv" / "bin" / "python"), "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"], cwd=root, timeout=180)
-    elif project_name in ("code-audit", "code-performance"):
+    elif project_name in ("code-audit", "code-performance", "code-legal"):
         res = run_cmd(["python3", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_*.py"], cwd=root, timeout=60)
     elif project_name == "script-anything":
         pytest_bin = str(PRIORITY_PROJECTS["cephalo"].path / ".venv" / "bin" / "pytest")

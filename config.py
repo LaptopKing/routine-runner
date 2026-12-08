@@ -78,6 +78,13 @@ PRIORITY_PROJECTS: dict[str, ProjectSpec] = {
         surfaces=("cli-dx", "tui-ux", "workflow-dx"),
         description="Command-first performance hot-path scanner, renderer, and benchmark guide.",
     ),
+    "code-legal": ProjectSpec(
+        name="code-legal",
+        path=Path("/home/strider/projects/code-legal"),
+        special_focus=False,
+        surfaces=("cli-dx", "scanner-accuracy", "compliance-ux"),
+        description="Command-first licensing, privacy/GDPR, scraping/ToS, and IP compliance scanner.",
+    ),
     "script-anything": ProjectSpec(
         name="script-anything",
         path=Path("/home/strider/projects/script-anything"),

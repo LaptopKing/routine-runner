@@ -35,6 +35,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "code-audit": "Verify `render.py` keyboard/flag discoverability (`--page`, `--filter`, `--cols`) and non-TTY piping.",
             "code-performance": "Verify `render.py` proposal navigation (`--resolve`, `--page show`) and unambiguous CLI examples.",
             "script-anything": "Verify `sa.py --help`, `batch`, and `run --hook` work cleanly non-interactively with clear exit codes.",
+            "code-legal": "Verify `scan.py --help` / missing args behavior and check non-interactive exit codes.",
         },
     },
     {
@@ -63,6 +64,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "code-audit": "Test `render.py --cols 80` narrow output readability.",
             "code-performance": "Test `render.py --cols 80` narrow output truncation and wrapping.",
             "script-anything": "Test `sa.py` output byte/line caps (`--max-lines`, `--max-bytes`, `--max-chars`) so huge minified files never flood small screens.",
+            "code-legal": "Verify `leads.txt` line lengths and excerpt caps stay readable on narrow screens.",
         },
     },
     {
@@ -91,6 +93,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "code-audit": "Run `scan.py` and `render.py` with missing args or nonexistent paths; inspect onboarding clarity.",
             "code-performance": "Run `scan.py` and `render.py` without `ast-grep`/`hyperfine`; evaluate helpfulness of fallback guidance.",
             "script-anything": "Run `sa.py` with missing args and check `SKILL.md` / `README.md` clarity for a user running `sa` for the first time.",
+            "code-legal": "Run `scan.py` with missing args or nonexistent scope; inspect README/SKILL clarity for first-time users.",
         },
     },
     {
@@ -118,6 +121,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "code-audit": "Verify `scan.py` prints ONLY `facts.json` path on stdout and sends diagnostics to stderr; verify exit code on invalid scope.",
             "code-performance": "Verify `scan.py` and `render.py --resolve` stdout purity and CI exit code behavior.",
             "script-anything": "Test `sa.py --json` stdout purity, `batch --steps` exit code propagation, and zero stray stderr noise on success.",
+            "code-legal": "Verify `scan.py` prints ONLY `facts.json` path on stdout and returns non-zero on invalid paths.",
         },
     },
     {
@@ -145,6 +149,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "code-audit": "Scan fixture repo containing invalid UTF-8 bytes, syntax errors, and accented filenames.",
             "code-performance": "Scan fixture repo containing empty files, broken syntax, and accented filenames.",
             "script-anything": "Fuzz `sa.py search`, `outline`, `replace`, and `query` with binary NUL bytes, broken syntax, empty patterns, and Hungarian accents.",
+            "code-legal": "Fuzz `scan.py` with malformed `package.json`/`package-lock.json`, GPL/AGPL deps, and accented filenames.",
         },
     },
     {
@@ -172,6 +177,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "code-audit": "Inspect `render.py` overview & security pages for alignment and scannability.",
             "code-performance": "Inspect `render.py` overview & proposals pages for clean tabular polish.",
             "script-anything": "Review `benchmarks/SCOREBOARD.md` and `sa.py` plain-text output clarity and scannability.",
+            "code-legal": "Review `leads.txt` section hierarchy, severity tags, and readability.",
         },
     },
     {
@@ -199,6 +205,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "code-audit": "Test `render.py --page` / `--filter` / `--n` pagination ergonomics for rapid triage.",
             "code-performance": "Test `scan.py --files` targeted runs and `render.py --resolve` handoff speed.",
             "script-anything": "Measure `sa.py batch` speed and test `sa` global launcher / `scaffold` ergonomics for rapid multi-step scripting.",
+            "code-legal": "Evaluate `scan.py` speed and whether common flags (`--json`, `--summary`) would improve daily triage.",
         },
     },
     {
@@ -225,6 +232,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "code-audit": "Verify `scan.py` flags real secret/CORS risks cleanly without confusing error logs.",
             "code-performance": "Verify cache files in `~/.cache/code-performance` do not leak sensitive code snippets unexpectedly.",
             "script-anything": "Audit `sa.py run` (`DEVNULL` stdin, no `shell=True` by default), `replace` atomic temp permissions, and `.gitignore` filtering.",
+            "code-legal": "Verify `code-legal` itself has a `LICENSE` or clear ownership and doesn't leak code snippets outside `~/.cache/code-legal`.",
         },
     },
     {
@@ -252,6 +260,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "code-audit": "Verify `render.py` uses clear text labels alongside ANSI colors and handles `NO_COLOR=1`.",
             "code-performance": "Verify `render.py` uses clear text labels alongside colors and degrades cleanly when `NO_COLOR=1`.",
             "script-anything": "Verify `sa.py` text output is plain, high-signal, and clear without relying on ANSI colors.",
+            "code-legal": "Verify `leads.txt` uses plain clear text labels without relying on color formatting.",
         },
     },
     {
@@ -278,6 +287,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "code-audit": "Verify `scan.py` messaging when external scanners (`semgrep`, `gitleaks`, `osv-scanner`) are not installed.",
             "code-performance": "Verify `scan.py` & `render.py` behavior when `ast-grep` / `hyperfine` are absent (like on this machine!).",
             "script-anything": "Test `sa.py probe`, `install.py`, and `benchmarks/measure.py` with missing optional binaries (`rg`, `pytest`) to verify clean fallbacks.",
+            "code-legal": "Verify `scan.py` degrades cleanly when `pip-licenses`, `license-checker`, or `cargo-license` are missing.",
         },
     },
     {
@@ -304,6 +314,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "code-audit": "Test `render.py` pagination (`--page`, `--n`, `--rows`) and `--filter` behavior on large `facts.json`.",
             "code-performance": "Test `render.py` pagination and `leads.txt` ranking clarity on large repos (`getmynews`, `quadrel`).",
             "script-anything": "Test `sa.py scan`, `search`, and `outline` caps (`--max-files`, `--max-matches`, `--max-items`) on large repos like `getmynews`.",
+            "code-legal": "Verify `scan.py` caps (`hits >= 200`, `dep_risks[:50]`) handle huge lockfiles like `getmynews` cleanly.",
         },
     },
     {
@@ -330,6 +341,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "code-audit": "Verify `--history` / cached `facts.json` handling if repo files moved or changed since scan.",
             "code-performance": "Verify `render.py` handling of stale or missing `facts.json` / `proposals.json`.",
             "script-anything": "Test `sa.py install.py` over existing symlinks/hooks and `replace --backup` leftover behavior.",
+            "code-legal": "Verify `~/.cache/code-legal` refreshes cleanly when repo files or lockfiles change.",
         },
     },
     {
@@ -356,6 +368,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "code-audit": "Review `render.py` overview page signal-to-noise for busy solo devs.",
             "code-performance": "Review `render.py` overview & proposal gain summaries for fast decision making.",
             "script-anything": "Review `--quiet-ok`, `--dry-run`, and `benchmarks/SCOREBOARD.md` clarity for quick daily ROI review.",
+            "code-legal": "Review `leads.txt` summary clarity for quick daily license/privacy triage.",
         },
     },
     {
@@ -382,6 +395,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "code-audit": "Probe `scan.py` & `render.py` with malformed JSON inputs and unexpected flags.",
             "code-performance": "Probe `render.py` with malformed `facts.json` or non-numeric `--resolve` inputs.",
             "script-anything": "Probe `sa.py batch --steps`, `query` on broken JSON/TOML, and `run --hook` with malformed stdin JSON.",
+            "code-legal": "Probe `scan.py` against broken `package.json`/`package-lock.json` and unreadable files.",
         },
     },
     {
@@ -408,6 +422,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "code-audit": "Run `render.py --cols 80` across all pages and verify strict <=80 width and clean alignment.",
             "code-performance": "Run `render.py --cols 80` across all pages and verify strict <=80 width.",
             "script-anything": "Run `sa.py` plain-text commands at 80 columns and `TERM=dumb` to verify bounded readable lines.",
+            "code-legal": "Inspect `leads.txt` line widths and wrapping at 80 columns.",
         },
     },
     {
@@ -434,6 +449,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "code-audit": "Test scanning files with Unicode names and non-ASCII string literals.",
             "code-performance": "Test scanning files with Unicode names and verifying `leads.txt` UTF-8 output.",
             "script-anything": "Test `sa.py search`, `slice`, `outline`, and `replace` on accented filenames (`árvíz.py`) and UTF-8 JSON output.",
+            "code-legal": "Test `scan.py` on accented filenames (`árvíz.py`) and UTF-8 source files.",
         },
     },
     {
@@ -461,6 +477,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "code-audit": "Run repeated `scan.py` invocations and verify deterministic idempotent cache writes.",
             "code-performance": "Run repeated `scan.py` invocations and verify deterministic idempotent cache writes.",
             "script-anything": "Run `hook-install` twice for idempotency and verify `replace` atomic sibling temp cleanup.",
+            "code-legal": "Run `scan.py` twice on the same scope to confirm deterministic idempotent cache output.",
         },
     },
     {
@@ -487,6 +504,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "code-audit": "Verify every flag in `SKILL.md` / `README.md` works identically in `scan.py` & `render.py`.",
             "code-performance": "Verify every flag in `SKILL.md` / `README.md` works identically in `scan.py` & `render.py`.",
             "script-anything": "Cross-check every command and flag in `SKILL.md` & `README.md` against `sa.py --help` and check no banned slop words.",
+            "code-legal": "Cross-check `README.md` & `SKILL.md` usage instructions against `scripts/scan.py` behavior.",
         },
     },
     {
@@ -514,6 +532,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "code-audit": "Evaluate `render.py --page overview` clarity for immediate triage.",
             "code-performance": "Evaluate `render.py --page overview` clarity for immediate bottleneck prioritization.",
             "script-anything": "Evaluate `SKILL.md` trigger clarity and `benchmarks/SCOREBOARD.md` executive summary scannability.",
+            "code-legal": "Evaluate `leads.txt` top summary scannability for quick compliance review.",
         },
     },
     {
@@ -540,6 +559,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "code-audit": "Verify `scan.py --no-tools` and `render.py` run cleanly offline.",
             "code-performance": "Verify `scan.py` and `render.py` run cleanly offline.",
             "script-anything": "Verify `sa.py`, `install.py`, and `benchmarks/measure.py` run 100% offline with Python stdlib only.",
+            "code-legal": "Verify `scan.py` runs 100% offline without external network calls.",
         },
     },
 ]

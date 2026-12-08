@@ -28,6 +28,7 @@ class TestPersonas(unittest.TestCase):
             for key in ("name", "archetype", "probe_mode", "tagline", "ui_attacks", "ux_attacks", "dx_attacks", "project_missions"):
                 self.assertTrue(p.get(key), f"Missing {key} in {p['id']}")
             self.assertIn("script-anything", p["project_missions"])
+            self.assertIn("code-legal", p["project_missions"])
 
     def test_full_cycle_non_repeating_and_same_day_idempotent(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
