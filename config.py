@@ -15,6 +15,7 @@ SCRIPTS_DIR = ROOT_DIR / "scripts"
 LOCK_PATH = STATE_DIR / "routine.lock"
 FINGERPRINTS_PATH = STATE_DIR / "repo_fingerprints.json"
 PERSONA_HISTORY_PATH = STATE_DIR / "persona_history.json"
+SA_HISTORY_PATH = STATE_DIR / "script-anything" / "history.jsonl"
 
 ENV_PATH = ROOT_DIR / ".env"
 ANVIL_ENV_PATH = Path("/home/strider/projects/anvil/.env")
@@ -77,6 +78,13 @@ PRIORITY_PROJECTS: dict[str, ProjectSpec] = {
         surfaces=("cli-dx", "tui-ux", "workflow-dx"),
         description="Command-first performance hot-path scanner, renderer, and benchmark guide.",
     ),
+    "script-anything": ProjectSpec(
+        name="script-anything",
+        path=Path("/home/strider/projects/script-anything"),
+        special_focus=True,
+        surfaces=("cli-dx", "skill-ux", "cross-platform-dx", "benchmark-e2e"),
+        description="Cross-platform stdlib CLI (sa.py), agent skill, and Token/Time/Precision benchmark suite.",
+    ),
 }
 
 
@@ -135,6 +143,16 @@ PASS_SPECS: dict[str, PassSpec] = {
         timeout_s=1500,
         scanner_key=None,
     ),
+    "script-anything": PassSpec(
+        key="script-anything",
+        number=5,
+        title="ScriptAnything Measure -> Improve -> Re-measure",
+        cron_label="16:00",
+        delta_skip=False,
+        max_skip_days=0,
+        timeout_s=1500,
+        scanner_key=None,
+    ),
 }
 
 PASS_ALIASES: dict[str, str] = {
@@ -148,6 +166,9 @@ PASS_ALIASES: dict[str, str] = {
     "persona-e2e": "persona-e2e",
     "persona": "persona-e2e",
     "e2e": "persona-e2e",
+    "5": "script-anything",
+    "script-anything": "script-anything",
+    "sa": "script-anything",
 }
 
 
@@ -156,7 +177,7 @@ def resolve_pass_key(raw: str) -> str:
     key = PASS_ALIASES.get(raw.strip().lower())
     if not key:
         valid = ", ".join(PASS_SPECS.keys())
-        raise ValueError(f"Unknown pass '{raw}'. Expected one of: {valid} (or 1..4).")
+        raise ValueError(f"Unknown pass '{raw}'. Expected one of: {valid} (or 1..5).")
     return key
 
 

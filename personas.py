@@ -34,6 +34,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "quadrel": "Tab through `landing/index.html` suggestion form and verify validation error announcements + focus order.",
             "code-audit": "Verify `render.py` keyboard/flag discoverability (`--page`, `--filter`, `--cols`) and non-TTY piping.",
             "code-performance": "Verify `render.py` proposal navigation (`--resolve`, `--page show`) and unambiguous CLI examples.",
+            "script-anything": "Verify `sa.py --help`, `batch`, and `run --hook` work cleanly non-interactively with clear exit codes.",
         },
     },
     {
@@ -61,6 +62,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "quadrel": "Inspect `landing/index.html` mobile layout and suggestion submit UX on slow responses.",
             "code-audit": "Test `render.py --cols 80` narrow output readability.",
             "code-performance": "Test `render.py --cols 80` narrow output truncation and wrapping.",
+            "script-anything": "Test `sa.py` output byte/line caps (`--max-lines`, `--max-bytes`, `--max-chars`) so huge minified files never flood small screens.",
         },
     },
     {
@@ -88,6 +90,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "quadrel": "Run `quadrel.py` with no args and test `landing` form submission feedback for first-time visitors.",
             "code-audit": "Run `scan.py` and `render.py` with missing args or nonexistent paths; inspect onboarding clarity.",
             "code-performance": "Run `scan.py` and `render.py` without `ast-grep`/`hyperfine`; evaluate helpfulness of fallback guidance.",
+            "script-anything": "Run `sa.py` with missing args and check `SKILL.md` / `README.md` clarity for a user running `sa` for the first time.",
         },
     },
     {
@@ -114,6 +117,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "quadrel": "Test `quadrel.py channels list`, `art catalog`, and dry-run commands for clean scriptable outputs and exit codes.",
             "code-audit": "Verify `scan.py` prints ONLY `facts.json` path on stdout and sends diagnostics to stderr; verify exit code on invalid scope.",
             "code-performance": "Verify `scan.py` and `render.py --resolve` stdout purity and CI exit code behavior.",
+            "script-anything": "Test `sa.py --json` stdout purity, `batch --steps` exit code propagation, and zero stray stderr noise on success.",
         },
     },
     {
@@ -140,6 +144,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "quadrel": "Fuzz `POST /api/topic-suggestions` (empty, >1000 chars, malformed JSON, non-object JSON, `<script>` tags).",
             "code-audit": "Scan fixture repo containing invalid UTF-8 bytes, syntax errors, and accented filenames.",
             "code-performance": "Scan fixture repo containing empty files, broken syntax, and accented filenames.",
+            "script-anything": "Fuzz `sa.py search`, `outline`, `replace`, and `query` with binary NUL bytes, broken syntax, empty patterns, and Hungarian accents.",
         },
     },
     {
@@ -166,6 +171,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "quadrel": "Visually inspect `landing/index.html` screenshots and check typography, spacing, and CTA contrast.",
             "code-audit": "Inspect `render.py` overview & security pages for alignment and scannability.",
             "code-performance": "Inspect `render.py` overview & proposals pages for clean tabular polish.",
+            "script-anything": "Review `benchmarks/SCOREBOARD.md` and `sa.py` plain-text output clarity and scannability.",
         },
     },
     {
@@ -192,6 +198,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "quadrel": "Evaluate CLI & Discord bot workflow ergonomics for picking topics, inspecting episodes, and re-running stages.",
             "code-audit": "Test `render.py --page` / `--filter` / `--n` pagination ergonomics for rapid triage.",
             "code-performance": "Test `scan.py --files` targeted runs and `render.py --resolve` handoff speed.",
+            "script-anything": "Measure `sa.py batch` speed and test `sa` global launcher / `scaffold` ergonomics for rapid multi-step scripting.",
         },
     },
     {
@@ -217,6 +224,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "quadrel": "Inspect `landing_server.py` headers, body limits, and error JSON; verify `credentials/` & `.env` stay excluded.",
             "code-audit": "Verify `scan.py` flags real secret/CORS risks cleanly without confusing error logs.",
             "code-performance": "Verify cache files in `~/.cache/code-performance` do not leak sensitive code snippets unexpectedly.",
+            "script-anything": "Audit `sa.py run` (`DEVNULL` stdin, no `shell=True` by default), `replace` atomic temp permissions, and `.gitignore` filtering.",
         },
     },
     {
@@ -243,6 +251,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "quadrel": "Probe `landing/index.html` at 200% zoom; verify CTA buttons and form inputs stay unclipped.",
             "code-audit": "Verify `render.py` uses clear text labels alongside ANSI colors and handles `NO_COLOR=1`.",
             "code-performance": "Verify `render.py` uses clear text labels alongside colors and degrades cleanly when `NO_COLOR=1`.",
+            "script-anything": "Verify `sa.py` text output is plain, high-signal, and clear without relying on ANSI colors.",
         },
     },
     {
@@ -268,6 +277,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "quadrel": "Test `quadrel.py` behavior when optional env vars (`QUADREL_YT_*`, Discord token) are missing.",
             "code-audit": "Verify `scan.py` messaging when external scanners (`semgrep`, `gitleaks`, `osv-scanner`) are not installed.",
             "code-performance": "Verify `scan.py` & `render.py` behavior when `ast-grep` / `hyperfine` are absent (like on this machine!).",
+            "script-anything": "Test `sa.py probe`, `install.py`, and `benchmarks/measure.py` with missing optional binaries (`rg`, `pytest`) to verify clean fallbacks.",
         },
     },
     {
@@ -293,6 +303,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "quadrel": "Inspect `episodes` listing, `topic_history` growth, and `review_queue.json` management at scale.",
             "code-audit": "Test `render.py` pagination (`--page`, `--n`, `--rows`) and `--filter` behavior on large `facts.json`.",
             "code-performance": "Test `render.py` pagination and `leads.txt` ranking clarity on large repos (`getmynews`, `quadrel`).",
+            "script-anything": "Test `sa.py scan`, `search`, and `outline` caps (`--max-files`, `--max-matches`, `--max-items`) on large repos like `getmynews`.",
         },
     },
     {
@@ -318,6 +329,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "quadrel": "Test resuming partial episode directories and re-running idempotent stages cleanly.",
             "code-audit": "Verify `--history` / cached `facts.json` handling if repo files moved or changed since scan.",
             "code-performance": "Verify `render.py` handling of stale or missing `facts.json` / `proposals.json`.",
+            "script-anything": "Test `sa.py install.py` over existing symlinks/hooks and `replace --backup` leftover behavior.",
         },
     },
     {
@@ -343,6 +355,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "quadrel": "Review `quadrel` Discord topic slate & bot feedback clarity, plus `--dry-run` safety on YouTube/production commands.",
             "code-audit": "Review `render.py` overview page signal-to-noise for busy solo devs.",
             "code-performance": "Review `render.py` overview & proposal gain summaries for fast decision making.",
+            "script-anything": "Review `--quiet-ok`, `--dry-run`, and `benchmarks/SCOREBOARD.md` clarity for quick daily ROI review.",
         },
     },
     {
@@ -368,6 +381,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "quadrel": "Probe `POST /api/topic-suggestions` with wrong method (`PUT`/`DELETE`), missing `Content-Length`, invalid JSON, oversized payload.",
             "code-audit": "Probe `scan.py` & `render.py` with malformed JSON inputs and unexpected flags.",
             "code-performance": "Probe `render.py` with malformed `facts.json` or non-numeric `--resolve` inputs.",
+            "script-anything": "Probe `sa.py batch --steps`, `query` on broken JSON/TOML, and `run --hook` with malformed stdin JSON.",
         },
     },
     {
@@ -393,6 +407,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "quadrel": "Run `quadrel.py --help`, `channels list`, `art catalog` under `COLUMNS=80 NO_COLOR=1`.",
             "code-audit": "Run `render.py --cols 80` across all pages and verify strict <=80 width and clean alignment.",
             "code-performance": "Run `render.py --cols 80` across all pages and verify strict <=80 width.",
+            "script-anything": "Run `sa.py` plain-text commands at 80 columns and `TERM=dumb` to verify bounded readable lines.",
         },
     },
     {
@@ -418,6 +433,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "quadrel": "Test `POST /api/topic-suggestions` and slug/title handling with accented Unicode strings.",
             "code-audit": "Test scanning files with Unicode names and non-ASCII string literals.",
             "code-performance": "Test scanning files with Unicode names and verifying `leads.txt` UTF-8 output.",
+            "script-anything": "Test `sa.py search`, `slice`, `outline`, and `replace` on accented filenames (`árvíz.py`) and UTF-8 JSON output.",
         },
     },
     {
@@ -444,6 +460,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "quadrel": "Double-click submit on `landing/index.html` and check in-flight button disabling & duplicate prevention.",
             "code-audit": "Run repeated `scan.py` invocations and verify deterministic idempotent cache writes.",
             "code-performance": "Run repeated `scan.py` invocations and verify deterministic idempotent cache writes.",
+            "script-anything": "Run `hook-install` twice for idempotency and verify `replace` atomic sibling temp cleanup.",
         },
     },
     {
@@ -469,6 +486,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "quadrel": "Cross-check `quadrel.py --help` subcommands and `landing/index.html` links/copy.",
             "code-audit": "Verify every flag in `SKILL.md` / `README.md` works identically in `scan.py` & `render.py`.",
             "code-performance": "Verify every flag in `SKILL.md` / `README.md` works identically in `scan.py` & `render.py`.",
+            "script-anything": "Cross-check every command and flag in `SKILL.md` & `README.md` against `sa.py --help` and check no banned slop words.",
         },
     },
     {
@@ -495,6 +513,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "quadrel": "Evaluate `landing/index.html` 5-second value pitch and Discord topic slate scannability.",
             "code-audit": "Evaluate `render.py --page overview` clarity for immediate triage.",
             "code-performance": "Evaluate `render.py --page overview` clarity for immediate bottleneck prioritization.",
+            "script-anything": "Evaluate `SKILL.md` trigger clarity and `benchmarks/SCOREBOARD.md` executive summary scannability.",
         },
     },
     {
@@ -520,6 +539,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "quadrel": "Verify `landing/index.html` and offline unit/CLI commands work without external network access.",
             "code-audit": "Verify `scan.py --no-tools` and `render.py` run cleanly offline.",
             "code-performance": "Verify `scan.py` and `render.py` run cleanly offline.",
+            "script-anything": "Verify `sa.py`, `install.py`, and `benchmarks/measure.py` run 100% offline with Python stdlib only.",
         },
     },
 ]

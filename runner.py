@@ -27,6 +27,7 @@ from config import (
     PERSONA_HISTORY_PATH,
     PRIORITY_PROJECTS,
     RUNS_DIR,
+    SA_HISTORY_PATH,
     ProjectSpec,
     detect_power_governor,
     ensure_runtime_dirs,
@@ -41,6 +42,8 @@ from discord_notify import (
 from e2e_probes import (
     run_all_e2e_probes,
     run_quick_repo_tests,
+    run_script_anything_ab,
+    run_script_anything_measure,
     run_static_scanner,
 )
 from git_safety import (
@@ -396,6 +399,246 @@ def _serialize_repo_changes(changes: dict[str, RepoChanges]) -> dict[str, Any]:
     return {name: asdict(ch) for name, ch in changes.items()}
 
 
+def _load_sa_history_tail(limit: int = 5) -> list[dict[str, Any]]:
+    if not SA_HISTORY_PATH.is_file():
+        return []
+    rows: list[dict[str, Any]] = []
+    try:
+        for line in SA_HISTORY_PATH.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = line.strip()
+            if not s:
+                continue
+            try:
+                rows.append(json.loads(s))
+            except json.JSONDecodeError:
+                continue
+    except OSError:
+        return []
+    return rows[-limit:]
+
+
+def _append_sa_history(entry: dict[str, Any]) -> None:
+    SA_HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with SA_HISTORY_PATH.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+def _build_script_anything_prompt(
+    *,
+    date_str: str,
+    before_det: dict[str, Any],
+    ab_before: dict[str, Any] | None,
+    history_tail: list[dict[str, Any]],
+    before_snapshot: RepoSnapshot,
+) -> str:
+    sa_root = PRIORITY_PROJECTS["script-anything"].path
+    tok = before_det.get("tokens") or {}
+    tm = before_det.get("time") or {}
+    pr = before_det.get("precision") or {}
+
+    lines = [
+        f"You are running Daily Pass 5/{len(PASS_SPECS)}: **ScriptAnything Measure -> Improve -> Re-measure** on `{date_str}`.",
+        f"Target repository: `{sa_root}`",
+        "",
+        "### Baseline Measurements (Before)",
+        f"- Context Token Savings: `{tok.get('context_token_savings_pct')}%` (`{tok.get('sa_est_tokens')}` vs `{tok.get('baseline_est_tokens')}` baseline est. tokens)",
+        f"- Batch Speedup (4-step): `{tm.get('batch_speedup_x')}x` (`{tm.get('sa_batch_ms')} ms` vs `{tm.get('naive_chain_ms')} ms`)",
+        f"- Precision / Recall / F1: `{pr.get('precision_pct')}%` / `{pr.get('recall_pct')}%` / `{pr.get('f1_pct')}%`",
+        f"- Weakest deterministic checks: `{json.dumps(pr.get('weakest_checks') or [], ensure_ascii=False)}`",
+    ]
+    if ab_before and ab_before.get("aggregate"):
+        agg = ab_before["aggregate"]
+        lines.append(
+            f"- Live Paired `agy` A/B ({ab_before.get('task_ids')}): "
+            f"Tokens `{agg.get('token_delta_pct'):+.1f}%`, Time `{agg.get('time_delta_pct'):+.1f}%`, "
+            f"Turns `{agg.get('turns_delta'):+d}`, Grade `{agg.get('baseline_precision_pct')}%` -> `{agg.get('sa_precision_pct')}%`"
+        )
+    if history_tail:
+        lines.append("- Recent daily trend:")
+        for item in history_tail[-3:]:
+            lines.append(
+                f"  - `{item.get('date')}` tok={item.get('token_savings_pct')}% "
+                f"speed={item.get('batch_speedup_x')}x f1={item.get('f1_pct')}%"
+            )
+
+    lines.extend([
+        "",
+        "### Mission & Hard Constraints",
+        "- Implement the **single highest-impact concrete improvement** to `script-anything` that pushes real-world usefulness, token efficiency, speed, or extraction/operation precision upward (for example: fixing weakest checks like TS/JS arrow-function outline recall, compact output modes, `batch` step chaining, or real A/B task friction).",
+        "- Python 3.10+ **stdlib only**, cross-platform (Windows, Linux, macOS: `pathlib.Path`, `.as_posix()`, `newline=''` for CRLF, `stdin=DEVNULL`, explicit `timeout`).",
+        "- **Doc Guardrail (enforced by tests):** NEVER use em-dashes (`\u2014`) or banned words (`harness`, `leverage`, `streamline`, `utilize`, `seamless`, `paradigm`, etc.) in `SKILL.md`, `README.md`, or `references/cross-platform-patterns.md`.",
+        "- Verify ALL changes before committing by running:",
+        "  1. `/home/strider/projects/cephalo/.venv/bin/pytest -q tests/`",
+        "  2. `python3 benchmarks/measure.py --write-scoreboard benchmarks/SCOREBOARD.md --json`",
+        "- Revert YOUR edits immediately if tests fail or precision F1 regresses.",
+        "",
+        _format_dirty_guardrail({"script-anything": before_snapshot}, ["script-anything"]),
+        "",
+        "### Required Final Output Format",
+        "End your reply with a fenced ```json block:",
+        "```json",
+        "{",
+        '  "summary": "1-2 sentence summary of what was measured and improved",',
+        '  "findings": ["weakest check or A/B friction discovered (max 5)"],',
+        '  "fixes": ["concrete verified improvement implemented (max 4)"],',
+        '  "followups": ["next bottleneck to target tomorrow (max 3)"]',
+        "}",
+        "```",
+    ])
+    return "\n".join(lines)
+
+
+def _run_script_anything_pass(
+    *,
+    args: argparse.Namespace,
+    spec: Any,
+    before_snapshots: dict[str, RepoSnapshot],
+    run_record: dict[str, Any],
+    date_str: str,
+    run_start: float,
+) -> int:
+    sa_proj = {"script-anything": PRIORITY_PROJECTS["script-anything"]}
+    qt_before = run_quick_repo_tests("script-anything")
+    meas_before = run_script_anything_measure(repeats=5)
+    run_record["quick_tests"]["script-anything"] = qt_before
+
+    if not meas_before.get("ok"):
+        run_record["status"] = "failed"
+        run_record["error"] = f"Before benchmark failed: {meas_before.get('error')}"
+        run_record["duration_s"] = round(time.monotonic() - run_start, 2)
+        _save_json_atomic(RUNS_DIR / date_str / f"pass-{spec.key}.json", run_record)
+        if not args.no_discord:
+            send_discord_embed(build_pass_embed(run_record), dry_run=args.dry_run)
+        return 1
+
+    before_det = meas_before["report"]
+    ab_before_report: dict[str, Any] | None = None
+    if not getattr(args, "no_ab", False) and not args.no_agy:
+        ab_res = run_script_anything_ab(date_str=date_str, count=2, timeout_s=180)
+        if ab_res.get("ok"):
+            ab_before_report = ab_res["report"]
+        else:
+            run_record["findings"].append(f"Tier B before A/B failed: {ab_res.get('error', '')}")
+
+    sa_metrics: dict[str, Any] = {
+        "before": before_det,
+        "after": before_det,
+        "ab_before": ab_before_report,
+        "ab_after": None,
+    }
+    run_record["sa_metrics"] = sa_metrics
+
+    for w in (before_det.get("precision", {}).get("weakest_checks") or [])[:3]:
+        if w.get("f1_pct", 100.0) < 100.0:
+            run_record["findings"].append(
+                f"Baseline `{w['name']}` F1={w['f1_pct']}% (missed={', '.join(w.get('missed', [])[:3]) or 'none'})"
+            )
+
+    if not args.no_agy:
+        prompt = _build_script_anything_prompt(
+            date_str=date_str,
+            before_det=before_det,
+            ab_before=ab_before_report,
+            history_tail=_load_sa_history_tail(),
+            before_snapshot=before_snapshots["script-anything"],
+        )
+        agy_log = LOGS_DIR / "runs" / date_str / f"pass-{spec.key}-agy.log"
+        agy_res = invoke_agy(
+            prompt=prompt,
+            active_paths=[PRIORITY_PROJECTS["script-anything"].path],
+            timeout_s=spec.timeout_s,
+            log_path=agy_log,
+        )
+        run_record["agy_usage"] = agy_res.get("usage") or {}
+        run_record["conversation_id"] = agy_res.get("conversation_id") or ""
+        parsed = agy_res.get("parsed_summary") or {}
+        if parsed.get("summary"):
+            run_record["summary"] = str(parsed["summary"])
+        for f_item in parsed.get("findings") or []:
+            if f_item not in run_record["findings"]:
+                run_record["findings"].append(f_item)
+        run_record["fixes"] = list(parsed.get("fixes") or [])
+        run_record["followups"] = list(parsed.get("followups") or [])
+        if not agy_res.get("ok"):
+            run_record["error"] = agy_res.get("error") or "agy invocation failed"
+            run_record["status"] = "failed"
+    else:
+        run_record["summary"] = (
+            f"Baseline measured (--no-agy): {before_det['tokens']['context_token_savings_pct']}% context tokens saved, "
+            f"{before_det['time']['batch_speedup_x']}x batch speedup, {before_det['precision']['f1_pct']}% F1."
+        )
+
+    repo_changes = collect_run_changes(sa_proj, before_snapshots)
+    run_record["repo_changes"] = _serialize_repo_changes(repo_changes)
+    commits_made = len(repo_changes["script-anything"].commits)
+
+    # After Re-measure & Regression Ratchet
+    qt_after = run_quick_repo_tests("script-anything")
+    meas_after = run_script_anything_measure(repeats=5)
+    run_record["quick_tests"]["script-anything"] = qt_after
+    if meas_after.get("ok"):
+        after_det = meas_after["report"]
+        sa_metrics["after"] = after_det
+        before_f1 = float((before_det.get("precision") or {}).get("f1_pct", 0.0))
+        after_f1 = float((after_det.get("precision") or {}).get("f1_pct", 0.0))
+        if not qt_after.get("ok"):
+            run_record["status"] = "failed"
+            run_record["error"] = f"Post-edit pytest failed: {qt_after.get('detail', '')}"
+        elif after_f1 < before_f1 - 1.0:
+            run_record["status"] = "failed"
+            run_record["error"] = f"Precision F1 regressed: {before_f1}% -> {after_f1}%"
+    else:
+        run_record["status"] = "failed"
+        run_record["error"] = f"After benchmark failed: {meas_after.get('error')}"
+
+    if (
+        commits_made > 0
+        and run_record["status"] != "failed"
+        and ab_before_report
+        and ab_before_report.get("task_ids")
+        and not getattr(args, "no_ab", False)
+        and not args.no_agy
+    ):
+        ab_after_res = run_script_anything_ab(task_ids=ab_before_report["task_ids"], timeout_s=180)
+        if ab_after_res.get("ok"):
+            sa_metrics["ab_after"] = ab_after_res["report"]
+
+    if run_record["status"] == "running":
+        run_record["status"] = "completed" if qt_after.get("ok") else "partial"
+
+    run_record["duration_s"] = round(time.monotonic() - run_start, 2)
+    _save_json_atomic(RUNS_DIR / date_str / f"pass-{spec.key}.json", run_record)
+
+    if not args.dry_run:
+        after_det = sa_metrics["after"]
+        _append_sa_history({
+            "date": date_str,
+            "status": run_record["status"],
+            "commits": commits_made,
+            "token_savings_pct": (after_det.get("tokens") or {}).get("context_token_savings_pct"),
+            "batch_speedup_x": (after_det.get("time") or {}).get("batch_speedup_x"),
+            "precision_pct": (after_det.get("precision") or {}).get("precision_pct"),
+            "recall_pct": (after_det.get("precision") or {}).get("recall_pct"),
+            "f1_pct": (after_det.get("precision") or {}).get("f1_pct"),
+            "ab_before": (ab_before_report or {}).get("aggregate"),
+            "ab_after": (sa_metrics.get("ab_after") or {}).get("aggregate"),
+        })
+        if commits_made > 0 or run_record["findings"] or run_record["fixes"]:
+            _record_to_cephalo(
+                f"Daily Pass {spec.number}/{len(PASS_SPECS)} ({spec.title}) [{date_str}]: "
+                f"status={run_record['status']}, commits={commits_made}. " + (run_record.get("summary") or ""),
+                "script_anything",
+            )
+
+    embed = build_pass_embed(run_record)
+    discord_res = {"ok": True, "skipped": True}
+    if not args.no_discord:
+        discord_res = send_discord_embed(embed, dry_run=args.dry_run)
+
+    print(json.dumps({"run": run_record, "discord": discord_res, "embed": embed}, indent=2, ensure_ascii=False))
+    return 1 if run_record["status"] == "failed" else 0
+
+
 def run_pass(args: argparse.Namespace) -> int:
     ensure_runtime_dirs()
     pass_key = resolve_pass_key(args.pass_name)
@@ -408,11 +651,11 @@ def run_pass(args: argparse.Namespace) -> int:
 
     lock_fh = acquire_lock(LOCK_PATH, wait_seconds=600)
     if lock_fh is None:
-        msg = f"Aborted Pass {spec.number}/4 ({spec.title}): lock busy for >600s."
+        msg = f"Aborted Pass {spec.number}/{len(PASS_SPECS)} ({spec.title}): lock busy for >600s."
         if not args.no_discord:
             send_discord_embed(
                 {
-                    "title": f"🟡 LOCK TIMEOUT • Pass {spec.number}/4: {spec.title}",
+                    "title": f"🟡 LOCK TIMEOUT • Pass {spec.number}/{len(PASS_SPECS)}: {spec.title}",
                     "description": msg,
                     "color": COLOR_AMBER,
                     "footer": {"text": f"Model: Orchestrator (Neon) • {date_str}"},
@@ -451,6 +694,16 @@ def run_pass(args: argparse.Namespace) -> int:
         active_names: list[str] = []
         persona: dict[str, Any] | None = None
         recent_personas: list[dict[str, Any]] = []
+
+        if pass_key == "script-anything":
+            return _run_script_anything_pass(
+                args=args,
+                spec=spec,
+                before_snapshots=before_snapshots,
+                run_record=run_record,
+                date_str=date_str,
+                run_start=run_start,
+            )
 
         if pass_key in ("audit", "perf", "legal"):
             for name, pspec in selected_projects.items():
@@ -579,9 +832,15 @@ def run_pass(args: argparse.Namespace) -> int:
         # Record to Cephalo only when meaningful findings or verified commits exist
         commits_count = sum(len(rc.commits) for rc in repo_changes.values())
         if not args.dry_run and (commits_count > 0 or run_record["findings"] or run_record["fixes"]):
-            cat = {"audit": "security", "perf": "performance", "legal": "compliance", "persona-e2e": "ux_e2e"}[pass_key]
+            cat = {
+                "audit": "security",
+                "perf": "performance",
+                "legal": "compliance",
+                "persona-e2e": "ux_e2e",
+                "script-anything": "script_anything",
+            }.get(pass_key, "maintenance")
             ceph_msg = (
-                f"Daily Pass {spec.number}/4 ({spec.title}) [{date_str}]: "
+                f"Daily Pass {spec.number}/{len(PASS_SPECS)} ({spec.title}) [{date_str}]: "
                 f"status={run_record['status']}, commits={commits_count}. "
                 + (run_record.get("summary") or "")
             )
@@ -666,12 +925,13 @@ def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="Routine Runner — Scheduled multi-pass & Persona E2E orchestrator")
     sub = ap.add_subparsers(dest="command", required=True)
 
-    run_p = sub.add_parser("run", help="Run a scheduled pass (audit|perf|legal|persona-e2e or 1..4)")
-    run_p.add_argument("--pass", dest="pass_name", required=True, help="Pass name or number (audit|perf|legal|persona-e2e|1..4)")
+    run_p = sub.add_parser("run", help="Run a scheduled pass (audit|perf|legal|persona-e2e|script-anything or 1..5)")
+    run_p.add_argument("--pass", dest="pass_name", required=True, help="Pass name or number (audit|perf|legal|persona-e2e|script-anything|1..5)")
     run_p.add_argument("--force", action="store_true", help="Ignore delta-skip baseline and force Phase 2 execution")
     run_p.add_argument("--dry-run", action="store_true", help="Do not post live to Discord or record to Cephalo")
     run_p.add_argument("--no-discord", action="store_true", help="Skip Discord notification")
     run_p.add_argument("--no-agy", action="store_true", help="Run Phase 1 deterministic scans/E2E probes only (no LLM)")
+    run_p.add_argument("--no-ab", action="store_true", help="Skip Tier B live agy A/B benchmark in Pass 5")
     run_p.add_argument("--projects", default="", help="Comma-separated subset of projects")
 
     dig_p = sub.add_parser("digest", help="Send consolidated 0-token daily summary embed to Discord")

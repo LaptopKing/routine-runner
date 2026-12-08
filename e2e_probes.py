@@ -614,6 +614,113 @@ def probe_code_performance() -> dict[str, Any]:
     }
 
 
+def probe_script_anything() -> dict[str, Any]:
+    """Run ScriptAnything pytest suite, Tier A Token/Time/Precision benchmark, and CLI/installer DX checks."""
+    root = PRIORITY_PROJECTS["script-anything"].path
+    pytest_bin = str(PRIORITY_PROJECTS["cephalo"].path / ".venv" / "bin" / "pytest")
+    if not Path(pytest_bin).is_file():
+        pytest_bin = shutil.which("pytest") or "pytest"
+    checks: list[dict[str, Any]] = []
+    notes: list[str] = []
+
+    pt = run_cmd([pytest_bin, "-q", "tests/"], cwd=root, timeout=90)
+    pt_tail = (pt["stdout"] or pt["stderr"]).strip().splitlines()
+    checks.append(_check_result("pytest-suite", pt["returncode"] == 0, pt_tail[-1] if pt_tail else ""))
+
+    bench = run_script_anything_measure(repeats=3)
+    bench_ok = bool(bench.get("ok"))
+    bench_detail = bench.get("detail") or bench.get("error", "")
+    checks.append(_check_result("benchmark-measure", bench_ok, bench_detail))
+    if bench_ok:
+        for w in (bench.get("report", {}).get("precision", {}).get("weakest_checks") or [])[:3]:
+            if w.get("f1_pct", 100.0) < 100.0:
+                notes.append(f"script-anything {w['name']} F1={w['f1_pct']}% missed={','.join(w.get('missed', [])[:3])}")
+
+    h_res = run_cmd(["python3", "scripts/sa.py", "--help"], cwd=root, timeout=20)
+    checks.append(_check_result("cli-help", h_res["returncode"] == 0 and "ScriptAnything" in h_res["stdout"]))
+
+    p_res = run_cmd(["python3", "scripts/sa.py", "probe", "--tools", "python3,git", "--json"], cwd=root, timeout=20)
+    p_ok = False
+    if p_res["returncode"] == 0:
+        try:
+            p_ok = "os" in json.loads(p_res["stdout"])
+        except json.JSONDecodeError:
+            p_ok = False
+    checks.append(_check_result("cli-probe-json", p_ok))
+
+    bad_res = run_cmd(["python3", "scripts/sa.py", "__invalid_cmd__"], cwd=root, timeout=20)
+    bad_ok = bad_res["returncode"] != 0 and "Traceback (most recent call last)" not in bad_res["stderr"]
+    checks.append(_check_result("cli-invalid-cmd-dx", bad_ok, f"rc={bad_res['returncode']}"))
+
+    inst_res = run_cmd(["python3", "scripts/install.py", "--dry-run", "--json"], cwd=root, timeout=20)
+    inst_ok = False
+    if inst_res["returncode"] == 0:
+        try:
+            inst_ok = "results" in json.loads(inst_res["stdout"])
+        except json.JSONDecodeError:
+            inst_ok = False
+    checks.append(_check_result("installer-dry-run-json", inst_ok))
+
+    passed_count = sum(1 for c in checks if c["passed"])
+    return {
+        "project": "script-anything",
+        "ok": passed_count == len(checks),
+        "passed": passed_count,
+        "total": len(checks),
+        "checks": checks,
+        "notes": notes[:8],
+        "screenshots": [],
+        "benchmark": bench.get("report"),
+    }
+
+
+def run_script_anything_measure(repeats: int = 5) -> dict[str, Any]:
+    """Run ScriptAnything Tier A deterministic Token/Time/Precision benchmark."""
+    root = PRIORITY_PROJECTS["script-anything"].path
+    res = run_cmd(["python3", "benchmarks/measure.py", "--repeats", str(repeats), "--json"], cwd=root, timeout=120)
+    if res["returncode"] != 0 or not res["stdout"].strip():
+        return {"ok": False, "error": (res["stderr"] or res["stdout"])[-240:]}
+    try:
+        report = json.loads(res["stdout"])
+    except json.JSONDecodeError as exc:
+        return {"ok": False, "error": f"Invalid measure JSON: {exc}"}
+    tok = report.get("tokens", {})
+    tm = report.get("time", {})
+    pr = report.get("precision", {})
+    detail = (
+        f"tok_save={tok.get('context_token_savings_pct')}%, "
+        f"speedup={tm.get('batch_speedup_x')}x, "
+        f"P/R/F1={pr.get('precision_pct')}/{pr.get('recall_pct')}/{pr.get('f1_pct')}%"
+    )
+    return {"ok": True, "detail": detail, "report": report}
+
+
+def run_script_anything_ab(
+    *,
+    date_str: str | None = None,
+    task_ids: list[str] | None = None,
+    count: int = 2,
+    timeout_s: int = 180,
+) -> dict[str, Any]:
+    """Run ScriptAnything Tier B live paired agy A/B benchmark."""
+    root = PRIORITY_PROJECTS["script-anything"].path
+    cmd = ["python3", "benchmarks/agent_ab.py", "--timeout", str(timeout_s), "--json"]
+    if task_ids:
+        cmd.extend(["--tasks", ",".join(task_ids)])
+    else:
+        cmd.extend(["--count", str(count)])
+        if date_str:
+            cmd.extend(["--date", date_str])
+    res = run_cmd(cmd, cwd=root, timeout=(timeout_s * 2 * max(1, len(task_ids or []) or count)) + 120, max_stdout=400_000)
+    if res["returncode"] != 0 or not res["stdout"].strip():
+        return {"ok": False, "error": (res["stderr"] or res["stdout"])[-240:]}
+    try:
+        report = json.loads(res["stdout"])
+    except json.JSONDecodeError as exc:
+        return {"ok": False, "error": f"Invalid A/B JSON: {exc}"}
+    return {"ok": True, "report": report}
+
+
 def run_all_e2e_probes(
     projects_subset: list[str] | None,
     screenshots_dir: Path,
@@ -627,6 +734,7 @@ def run_all_e2e_probes(
         "quadrel": lambda: probe_quadrel(screenshots_dir, persona_mode),
         "code-audit": probe_code_audit,
         "code-performance": probe_code_performance,
+        "script-anything": probe_script_anything,
     }
     selected = projects_subset or list(PRIORITY_PROJECTS.keys())
     results: dict[str, dict[str, Any]] = {}
@@ -735,6 +843,11 @@ def run_quick_repo_tests(project_name: str) -> dict[str, Any]:
         res = run_cmd([str(root / ".venv" / "bin" / "python"), "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"], cwd=root, timeout=180)
     elif project_name in ("code-audit", "code-performance"):
         res = run_cmd(["python3", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_*.py"], cwd=root, timeout=60)
+    elif project_name == "script-anything":
+        pytest_bin = str(PRIORITY_PROJECTS["cephalo"].path / ".venv" / "bin" / "pytest")
+        if not Path(pytest_bin).is_file():
+            pytest_bin = shutil.which("pytest") or "pytest"
+        res = run_cmd([pytest_bin, "-q", "tests/"], cwd=root, timeout=90)
     else:
         return {"ok": True, "detail": "no configured tests"}
 

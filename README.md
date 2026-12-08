@@ -1,6 +1,6 @@
 # Routine Runner
 
-OS-scheduled multi-pass maintenance, real-world E2E verification, and daily rotating Persona UX/UI/DX attack orchestrator for priority projects.
+OS-scheduled multi-pass maintenance, real-world E2E verification, ScriptAnything Token/Time/Precision benchmarking, and daily rotating Persona UX/UI/DX attack orchestrator for priority projects.
 
 ## Managed Projects
 - `cephalo` (`/home/strider/projects/cephalo`) — Special focus (`cli-dx`, `mcp-dx`, `daemon-api`, `web-ui`, `ux`)
@@ -8,17 +8,19 @@ OS-scheduled multi-pass maintenance, real-world E2E verification, and daily rota
 - `quadrel` (`/home/strider/projects/quadrel`) — (`cli-dx`, `web-ui`, `ux`, `discord-ux`, `pipeline-dx`)
 - `code-audit` (`/home/strider/projects/code-audit`) — (`cli-dx`, `tui-ux`, `installer-dx`)
 - `code-performance` (`/home/strider/projects/code-performance`) — (`cli-dx`, `tui-ux`, `workflow-dx`)
+- `script-anything` (`/home/strider/projects/script-anything`) — Special focus (`cli-dx`, `skill-ux`, `cross-platform-dx`, `benchmark-e2e`)
 
 ## Daily Schedule (`systemd --user`)
 1. `02:00` — `routine-pass@audit.timer` (`code-audit` + unit tests, delta-aware)
 2. `06:00` — `routine-pass@perf.timer` (`code-performance` + measured timing verification, delta-aware)
 3. `10:00` — `routine-pass@legal.timer` (`code-legal` + compliance audit, delta-aware)
 4. `14:00` — `routine-pass@persona-e2e.timer` (Real-world E2E + daily rotating adversarial Persona UI/UX/DX attack)
-5. `18:00` — `routine-daily-digest.timer` (0-token consolidated end-of-day Discord `#work-log` summary)
+5. `16:00` — `routine-pass@script-anything.timer` (ScriptAnything Measure -> Improve -> Re-measure loop with Token, Time & Precision tracking)
+6. `18:00` — `routine-daily-digest.timer` (0-token consolidated end-of-day Discord `#work-log` summary)
 
 ## CLI Commands
 ```bash
-python3 runner.py run --pass {audit|perf|legal|persona-e2e} [--force] [--dry-run] [--no-discord] [--no-agy] [--projects p1,p2]
+python3 runner.py run --pass {audit|perf|legal|persona-e2e|script-anything} [--force] [--dry-run] [--no-discord] [--no-agy] [--no-ab] [--projects p1,p2]
 python3 runner.py digest [--date YYYY-MM-DD] [--dry-run] [--no-discord]
 python3 runner.py persona [--peek|--rotate|--history]
 python3 runner.py probe [--projects p1,p2] [--persona-mode default]

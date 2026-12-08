@@ -10,7 +10,7 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any
 
-from config import ANVIL_ENV_PATH, ENV_PATH, PRIORITY_PROJECTS, load_dotenv_file
+from config import ANVIL_ENV_PATH, ENV_PATH, PASS_SPECS, PRIORITY_PROJECTS, load_dotenv_file
 
 DISCORD_API_BASE = "https://discord.com/api/v10"
 
@@ -236,7 +236,8 @@ def build_pass_embed(run_record: dict[str, Any]) -> dict[str, Any]:
         color = COLOR_GREEN
         badge = "🟢 CLEAN"
 
-    title = f"{badge} • Pass {pass_num}/4: {pass_title}"
+    total_passes = len(PASS_SPECS)
+    title = f"{badge} • Pass {pass_num}/{total_passes}: {pass_title}"
     fields: list[dict[str, Any]] = []
 
     persona = run_record.get("persona")
@@ -245,6 +246,40 @@ def build_pass_embed(run_record: dict[str, Any]) -> dict[str, Any]:
             {
                 "name": f"🎭 Daily Persona: {persona.get('name')}",
                 "value": f"`{persona.get('archetype')}` — {persona.get('tagline', '')}",
+                "inline": False,
+            }
+        )
+
+    sa_metrics = run_record.get("sa_metrics")
+    if isinstance(sa_metrics, dict) and sa_metrics.get("before"):
+        b_det = sa_metrics.get("before") or {}
+        a_det = sa_metrics.get("after") or b_det
+        b_tok = (b_det.get("tokens") or {}).get("context_token_savings_pct", 0.0)
+        a_tok = (a_det.get("tokens") or {}).get("context_token_savings_pct", 0.0)
+        b_spd = (b_det.get("time") or {}).get("batch_speedup_x", 0.0)
+        a_spd = (a_det.get("time") or {}).get("batch_speedup_x", 0.0)
+        b_pr = b_det.get("precision") or {}
+        a_pr = a_det.get("precision") or {}
+        sa_lines = [
+            f"• **Context Tokens Saved:** `{b_tok}%` → `{a_tok}%`",
+            f"• **Batch Speedup (4-step):** `{b_spd}x` → `{a_spd}x` (`{(a_det.get('time') or {}).get('sa_batch_ms', 0)} ms`)",
+            f"• **Precision / Recall / F1:** `{b_pr.get('f1_pct', 0)}%` → `{a_pr.get('f1_pct', 0)}%` "
+            f"(P `{a_pr.get('precision_pct', 0)}%`, R `{a_pr.get('recall_pct', 0)}%`)",
+        ]
+        ab_after = sa_metrics.get("ab_after") or sa_metrics.get("ab_before")
+        if isinstance(ab_after, dict) and ab_after.get("aggregate"):
+            agg = ab_after["aggregate"]
+            sa_lines.append(
+                f"• **Live A/B ({agg.get('tasks_run', 0)} tasks):** "
+                f"Tokens `{agg.get('token_delta_pct', 0):+.1f}%` | "
+                f"Time `{agg.get('time_delta_pct', 0):+.1f}%` | "
+                f"Turns `{agg.get('turns_delta', 0):+d}` | "
+                f"Grade `{agg.get('baseline_precision_pct', 0)}%` → `{agg.get('sa_precision_pct', 0)}%`"
+            )
+        fields.append(
+            {
+                "name": "📊 Token / Time / Precision Scoreboard",
+                "value": "\n".join(sa_lines),
                 "inline": False,
             }
         )
@@ -340,13 +375,14 @@ def build_pass_embed(run_record: dict[str, Any]) -> dict[str, Any]:
 
 
 def build_daily_rollup_embed(date_str: str, pass_records: list[dict[str, Any]]) -> dict[str, Any]:
-    """Build the 18:00 zero-token consolidated daily summary embed across all 4 passes."""
+    """Build the 18:00 zero-token consolidated daily summary embed across all 5 passes."""
     by_key = {str(r.get("pass_key")): r for r in pass_records}
     expected_order = [
         ("audit", "Pass 1 (02:00 Security & Maintenance)"),
         ("perf", "Pass 2 (06:00 Performance & Resource)"),
         ("legal", "Pass 3 (10:00 Legal & Compliance)"),
         ("persona-e2e", "Pass 4 (14:00 Persona E2E Attack)"),
+        ("script-anything", "Pass 5 (16:00 ScriptAnything Measure -> Improve -> Re-measure)"),
     ]
 
     pass_lines: list[str] = []
@@ -421,7 +457,7 @@ def build_daily_rollup_embed(date_str: str, pass_records: list[dict[str, Any]]) 
     return sanitize_embed(
         {
             "title": header,
-            "description": "End-of-day consolidated summary across all 5 priority projects (`cephalo`, `getmynews`, `quadrel`, `code-audit`, `code-performance`).",
+            "description": "End-of-day consolidated summary across all 6 priority projects (`cephalo`, `getmynews`, `quadrel`, `code-audit`, `code-performance`, `script-anything`).",
             "color": color,
             "fields": fields,
             "footer": {
