@@ -1,0 +1,715 @@
+#!/usr/bin/env python3
+"""Main CLI and orchestrator for scheduled maintenance, E2E probes, and Persona attacks."""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import fcntl
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+from config import (
+    AGY_BIN,
+    AGY_MODEL,
+    FINGERPRINTS_PATH,
+    LOCK_PATH,
+    LOGS_DIR,
+    PASS_SPECS,
+    PERSONA_HISTORY_PATH,
+    PRIORITY_PROJECTS,
+    RUNS_DIR,
+    ProjectSpec,
+    detect_power_governor,
+    ensure_runtime_dirs,
+    resolve_pass_key,
+)
+from discord_notify import (
+    COLOR_AMBER,
+    build_daily_rollup_embed,
+    build_pass_embed,
+    send_discord_embed,
+)
+from e2e_probes import (
+    run_all_e2e_probes,
+    run_quick_repo_tests,
+    run_static_scanner,
+)
+from git_safety import (
+    RepoChanges,
+    RepoSnapshot,
+    collect_run_changes,
+    should_skip_repo_delta,
+    snapshot_all,
+)
+from personas import (
+    format_persona_brief,
+    get_recent_persona_history,
+    load_persona_history,
+    record_persona_findings,
+    select_daily_persona,
+)
+
+JSON_FENCE_RE = re.compile(r"```json\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
+
+
+def _load_json_dict(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _save_json_atomic(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def acquire_lock(lock_path: Path, wait_seconds: int = 600) -> Any | None:
+    """Acquire an exclusive advisory lock file, polling up to wait_seconds."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fh = lock_path.open("a+", encoding="utf-8")
+    deadline = time.monotonic() + max(0, wait_seconds)
+    while True:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fh.seek(0)
+            fh.truncate()
+            fh.write(f"pid={os.getpid()} ts={dt.datetime.now(dt.timezone.utc).isoformat()}\n")
+            fh.flush()
+            return fh
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                fh.close()
+                return None
+            time.sleep(2.0)
+
+
+def release_lock(fh: Any | None) -> None:
+    if fh is None:
+        return
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+    try:
+        fh.close()
+    except OSError:
+        pass
+
+
+def parse_projects_arg(raw: str | None) -> dict[str, ProjectSpec]:
+    """Filter PRIORITY_PROJECTS by comma-separated CLI project names."""
+    if not raw or not raw.strip():
+        return dict(PRIORITY_PROJECTS)
+    selected: dict[str, ProjectSpec] = {}
+    for token in raw.split(","):
+        name = token.strip()
+        if not name:
+            continue
+        if name not in PRIORITY_PROJECTS:
+            valid = ", ".join(PRIORITY_PROJECTS.keys())
+            raise ValueError(f"Unknown project '{name}'. Valid projects: {valid}")
+        selected[name] = PRIORITY_PROJECTS[name]
+    if not selected:
+        return dict(PRIORITY_PROJECTS)
+    return selected
+
+
+def extract_summary_json(response_text: str) -> dict[str, Any]:
+    """Extract the final fenced JSON summary block from an agy response, with safe fallback."""
+    matches = JSON_FENCE_RE.findall(response_text or "")
+    for candidate in reversed(matches):
+        try:
+            parsed = json.loads(candidate)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            continue
+
+    # Fallback: try parsing the last {...} object if response is raw JSON
+    stripped = (response_text or "").strip()
+    if stripped.startswith("{") and stripped.endswith("}"):
+        try:
+            parsed = json.loads(stripped)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            pass
+
+    first_lines = [line.strip() for line in (response_text or "").splitlines() if line.strip()][:3]
+    return {
+        "summary": " ".join(first_lines)[:300] if first_lines else "Completed pass.",
+        "findings": [],
+        "fixes": [],
+        "persona_notes": [],
+        "followups": [],
+    }
+
+
+def _format_dirty_guardrail(before: dict[str, RepoSnapshot], active_names: list[str]) -> str:
+    lines = [
+        "### STRICT GIT DIRTY-WORKTREE SAFETY RULE",
+        "- NEVER run `git add -A`, `git add .`, or `git checkout .`.",
+        "- Before committing in any repo, run its tests/E2E checks. Only stage the EXACT files YOU edited (`git add path/to/file`).",
+        "- Leave all pre-existing user dirty/untracked files untouched and unstaged:",
+    ]
+    for name in active_names:
+        snap = before[name]
+        wip = list(snap.dirty_files) + list(snap.untracked_files)
+        if wip:
+            sample = ", ".join(wip[:12]) + (f" (+{len(wip) - 12} more)" if len(wip) > 12 else "")
+            lines.append(f"  - `{name}` pre-existing WIP (DO NOT TOUCH/STAGE): {sample}")
+        else:
+            lines.append(f"  - `{name}`: clean worktree")
+    return "\n".join(lines)
+
+
+def build_agy_prompt(
+    *,
+    pass_key: str,
+    date_str: str,
+    active_names: list[str],
+    skipped_repos: dict[str, str],
+    before_snapshots: dict[str, RepoSnapshot],
+    scans: dict[str, Any],
+    quick_tests: dict[str, Any],
+    probes: dict[str, Any],
+    persona: dict[str, Any] | None,
+    recent_personas: list[dict[str, Any]],
+) -> str:
+    """Build a compact, structured Phase 2 prompt for a fresh agy -p session."""
+    spec = PASS_SPECS[pass_key]
+    power_mode, max_subagents = detect_power_governor()
+
+    lines: list[str] = [
+        f"You are running Daily Pass {spec.number}/4: **{spec.title}** on `{date_str}`.",
+        f"Active target repositories (all equal priority; special focus on `getmynews` and `cephalo`): {', '.join(active_names)}.",
+        f"Hardware Power Governor: `{power_mode}` — max `{max_subagents}` subagent(s) at once if needed.",
+    ]
+    if skipped_repos:
+        lines.append(
+            "Skipped unchanged clean repos (<7d baseline): "
+            + ", ".join(f"`{k}` ({v})" for k, v in skipped_repos.items())
+        )
+    lines.append("")
+
+    if pass_key in ("audit", "perf", "legal"):
+        lines.extend(
+            [
+                "### Phase 2 Mission",
+                f"- Triage ONLY the active repositories above using the Phase 1 deterministic scan & unit test data below.",
+                "- Avoid reading entire files; read only specific lines around flagged leads or failing tests.",
+                "- Apply ONLY verified, genuinely useful, behavior-preserving fixes (skip cosmetic/noisy edits).",
+                "- For `perf`, benchmark or measure timing before & after any optimization.",
+                "- Re-run the affected repo's tests after editing; revert YOUR own broken edits immediately if checks fail.",
+                "",
+                "### Phase 1 Deterministic Results",
+            ]
+        )
+        for name in active_names:
+            sc = scans.get(name, {})
+            qt = quick_tests.get(name, {})
+            lines.append(f"#### `{name}` (`{PRIORITY_PROJECTS[name].path}`)")
+            lines.append(f"- Quick unit tests: ok=`{qt.get('ok')}` ({qt.get('detail', '')})")
+            compact_scan = {k: v for k, v in sc.items() if k != "leads_preview"}
+            lines.append(f"- Scan summary: `{json.dumps(compact_scan, ensure_ascii=False)}`")
+            if sc.get("leads_preview"):
+                lines.append("```text\n" + sc["leads_preview"] + "\n```")
+    else:
+        lines.extend(
+            [
+                "### Phase 2 Mission — Real-World E2E & Adversarial Persona Attack",
+                "- Today you embody the assigned **Attack Persona** below to stress-test **UI, UX, and DX** (plus product usability) across the active projects.",
+                "- Phase 1 already executed real-world builds, unit tests, ephemeral local servers, CLI checks, and Playwright browser probes.",
+                "- Visually inspect key Playwright screenshots below with `read_file` when reviewing UI/layout/contrast/responsive issues.",
+                "- Perform targeted ad-hoc real-world usage checks from your Persona's angle (real CLI commands, HTTP edge cases, Playwright checks, accessibility/layout inspection).",
+                "- Fix the **1 to 3 highest-impact real bugs, broken tests, UI/UX flaws, or DX rough edges** you confirm across the projects (prioritizing `getmynews` and `cephalo` when issues exist there). Re-run affected tests AND real E2E probes after editing before committing!",
+                "",
+            ]
+        )
+        if persona:
+            lines.append(format_persona_brief(persona, recent_personas))
+            lines.append("")
+        lines.append("### Phase 1 Real-World E2E Probe Results")
+        for name in active_names:
+            pr = probes.get(name, {})
+            lines.append(f"#### `{name}` (`{PRIORITY_PROJECTS[name].path}` | ok=`{pr.get('ok')}` {pr.get('passed')}/{pr.get('total')})")
+            for chk in pr.get("checks", []):
+                mark = "PASS" if chk.get("passed") else "FAIL"
+                detail = f" — {chk['detail']}" if chk.get("detail") else ""
+                lines.append(f"- [{mark}] `{chk.get('name')}`{detail}")
+            if pr.get("notes"):
+                lines.append("- Observed UI/UX/DX notes: " + " | ".join(pr["notes"]))
+            if pr.get("screenshots"):
+                lines.append("- Screenshots: " + ", ".join(pr["screenshots"]))
+
+    lines.append("")
+    lines.append(_format_dirty_guardrail(before_snapshots, active_names))
+    lines.extend(
+        [
+            "",
+            "### Required Final Output Format",
+            "Finish with a concise explanation AND end your response with a fenced ```json block matching this exact schema:",
+            "```json",
+            "{",
+            '  "summary": "1-2 sentence overview of what was tested, found, and fixed",',
+            '  "findings": ["concrete verified issue or observation (max 6)"],',
+            '  "fixes": ["concrete fix implemented + verified (max 5)"],',
+            '  "persona_notes": ["1-line summary of angles attacked today (Pass 4 only)"],',
+            '  "followups": ["remaining deferred item if any (max 4)"]',
+            "}",
+            "```",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def invoke_agy(
+    *,
+    prompt: str,
+    active_paths: list[Path],
+    timeout_s: int,
+    log_path: Path,
+) -> dict[str, Any]:
+    """Execute a fresh isolated `agy -p` session with --output-format json and no --sandbox."""
+    cmd: list[str] = [
+        AGY_BIN,
+        "--model",
+        AGY_MODEL,
+        "-p",
+        prompt,
+        "--mode",
+        "accept-edits",
+        "--output-format",
+        "json",
+        "--print-timeout",
+        f"{timeout_s}s",
+    ]
+    for p in active_paths:
+        cmd.extend(["--add-dir", str(p)])
+
+    start = time.monotonic()
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(Path("/home/strider/projects")),
+            capture_output=True,
+            text=True,
+            timeout=timeout_s + 120,
+        )
+    except subprocess.TimeoutExpired:
+        return {
+            "ok": False,
+            "error": f"agy subprocess exceeded hard wall timeout ({timeout_s + 120}s)",
+            "duration_s": round(time.monotonic() - start, 2),
+            "usage": {},
+            "parsed_summary": {},
+        }
+    except OSError as exc:
+        return {
+            "ok": False,
+            "error": f"Failed to invoke agy: {exc}",
+            "duration_s": round(time.monotonic() - start, 2),
+            "usage": {},
+            "parsed_summary": {},
+        }
+
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_path.write_text(
+        f"EXIT={proc.returncode}\n--- STDOUT ---\n{proc.stdout}\n--- STDERR ---\n{proc.stderr}\n",
+        encoding="utf-8",
+    )
+
+    elapsed = round(time.monotonic() - start, 2)
+    if proc.returncode != 0 and not proc.stdout.strip():
+        return {
+            "ok": False,
+            "error": (proc.stderr or f"agy exited with {proc.returncode}")[-400:],
+            "duration_s": elapsed,
+            "usage": {},
+            "parsed_summary": {},
+        }
+
+    envelope: dict[str, Any] = {}
+    for line in reversed(proc.stdout.splitlines()):
+        s = line.strip()
+        if s.startswith("{") and s.endswith("}"):
+            try:
+                envelope = json.loads(s)
+                break
+            except json.JSONDecodeError:
+                continue
+
+    if not envelope:
+        return {
+            "ok": proc.returncode == 0,
+            "error": "" if proc.returncode == 0 else "Unparseable agy JSON output",
+            "duration_s": elapsed,
+            "usage": {},
+            "parsed_summary": extract_summary_json(proc.stdout),
+        }
+
+    resp_text = str(envelope.get("response") or "")
+    status_str = str(envelope.get("status") or "")
+    ok = proc.returncode == 0 and status_str in ("", "SUCCESS")
+    return {
+        "ok": ok,
+        "error": "" if ok else f"agy status={status_str or proc.returncode}",
+        "conversation_id": envelope.get("conversation_id", ""),
+        "duration_s": float(envelope.get("duration_seconds") or elapsed),
+        "num_turns": envelope.get("num_turns", 0),
+        "usage": envelope.get("usage") or {},
+        "parsed_summary": extract_summary_json(resp_text),
+    }
+
+
+def _record_to_cephalo(content: str, category: str) -> None:
+    cephalo_bin = shutil.which("cephalo") or "/home/strider/.local/bin/cephalo"
+    if not Path(cephalo_bin).exists():
+        return
+    try:
+        subprocess.run(
+            [cephalo_bin, "record", content[:1200], "--category", category, "--source", "routine-runner"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+    except Exception:
+        pass
+
+
+def _serialize_repo_changes(changes: dict[str, RepoChanges]) -> dict[str, Any]:
+    return {name: asdict(ch) for name, ch in changes.items()}
+
+
+def run_pass(args: argparse.Namespace) -> int:
+    ensure_runtime_dirs()
+    pass_key = resolve_pass_key(args.pass_name)
+    spec = PASS_SPECS[pass_key]
+    selected_projects = parse_projects_arg(args.projects)
+
+    now_local = dt.datetime.now()
+    date_str = now_local.date().isoformat()
+    run_start = time.monotonic()
+
+    lock_fh = acquire_lock(LOCK_PATH, wait_seconds=600)
+    if lock_fh is None:
+        msg = f"Aborted Pass {spec.number}/4 ({spec.title}): lock busy for >600s."
+        if not args.no_discord:
+            send_discord_embed(
+                {
+                    "title": f"🟡 LOCK TIMEOUT • Pass {spec.number}/4: {spec.title}",
+                    "description": msg,
+                    "color": COLOR_AMBER,
+                    "footer": {"text": f"Model: Orchestrator (Neon) • {date_str}"},
+                },
+                dry_run=args.dry_run,
+            )
+        print(msg, file=sys.stderr)
+        return 1
+
+    run_record: dict[str, Any] = {
+        "date": date_str,
+        "started_at": now_local.isoformat(timespec="seconds"),
+        "pass_key": pass_key,
+        "pass_number": spec.number,
+        "pass_title": spec.title,
+        "model": AGY_MODEL,
+        "status": "running",
+        "skipped_repos": {},
+        "scans": {},
+        "quick_tests": {},
+        "probes": {},
+        "persona": None,
+        "findings": [],
+        "fixes": [],
+        "followups": [],
+        "repo_changes": {},
+        "agy_usage": {},
+        "conversation_id": "",
+        "duration_s": 0.0,
+        "error": "",
+    }
+
+    try:
+        before_snapshots = snapshot_all(selected_projects)
+        fingerprints_db = _load_json_dict(FINGERPRINTS_PATH)
+        active_names: list[str] = []
+        persona: dict[str, Any] | None = None
+        recent_personas: list[dict[str, Any]] = []
+
+        if pass_key in ("audit", "perf", "legal"):
+            for name, pspec in selected_projects.items():
+                sc = run_static_scanner(pass_key, name, pspec.path)
+                qt = run_quick_repo_tests(name)
+                run_record["scans"][name] = sc
+                run_record["quick_tests"][name] = qt
+
+                phase1_ok = bool(sc.get("ok")) and bool(qt.get("ok"))
+                if spec.delta_skip and not args.force:
+                    skip, reason = should_skip_repo_delta(
+                        name,
+                        pass_key,
+                        before_snapshots[name].fingerprint,
+                        fingerprints_db,
+                        phase1_ok=phase1_ok,
+                        max_skip_days=spec.max_skip_days,
+                    )
+                    if skip:
+                        run_record["skipped_repos"][name] = reason
+                        continue
+                active_names.append(name)
+
+            if not active_names:
+                run_record["status"] = "skipped_delta"
+                run_record["summary"] = "All target repositories match their recent clean baseline (<7d); Phase 2 LLM call skipped (0 tokens)."
+                run_record["duration_s"] = round(time.monotonic() - run_start, 2)
+                _save_json_atomic(RUNS_DIR / date_str / f"pass-{pass_key}.json", run_record)
+                embed = build_pass_embed(run_record)
+                if not args.no_discord:
+                    send_discord_embed(embed, dry_run=args.dry_run)
+                print(json.dumps({"run": run_record, "embed": embed}, indent=2, ensure_ascii=False))
+                return 0
+        else:
+            persona = select_daily_persona(PERSONA_HISTORY_PATH, date_str=date_str)
+            recent_personas = get_recent_persona_history(PERSONA_HISTORY_PATH, limit=5, exclude_date=date_str)
+            run_record["persona"] = {
+                "id": persona["id"],
+                "name": persona["name"],
+                "archetype": persona["archetype"],
+                "probe_mode": persona["probe_mode"],
+                "tagline": persona["tagline"],
+            }
+            active_names = list(selected_projects.keys())
+            shots_dir = LOGS_DIR / "runs" / date_str / "pass4-screenshots"
+            probes = run_all_e2e_probes(active_names, shots_dir, persona_mode=str(persona.get("probe_mode") or "default"))
+            run_record["probes"] = probes
+            for pname, pdata in probes.items():
+                for note in pdata.get("notes") or []:
+                    run_record["findings"].append(note)
+                for chk in pdata.get("checks") or []:
+                    if not chk.get("passed"):
+                        run_record["findings"].append(f"[{pname}] Failed E2E check `{chk['name']}`: {chk.get('detail', '')}")
+
+        # Phase 2: Fresh isolated agy -p invocation
+        if not args.no_agy:
+            prompt = build_agy_prompt(
+                pass_key=pass_key,
+                date_str=date_str,
+                active_names=active_names,
+                skipped_repos=run_record["skipped_repos"],
+                before_snapshots=before_snapshots,
+                scans=run_record["scans"],
+                quick_tests=run_record["quick_tests"],
+                probes=run_record["probes"],
+                persona=persona if pass_key == "persona-e2e" else None,
+                recent_personas=recent_personas if pass_key == "persona-e2e" else [],
+            )
+            agy_log = LOGS_DIR / "runs" / date_str / f"pass-{pass_key}-agy.log"
+            agy_res = invoke_agy(
+                prompt=prompt,
+                active_paths=[selected_projects[n].path for n in active_names],
+                timeout_s=spec.timeout_s,
+                log_path=agy_log,
+            )
+            run_record["agy_usage"] = agy_res.get("usage") or {}
+            run_record["conversation_id"] = agy_res.get("conversation_id") or ""
+            parsed = agy_res.get("parsed_summary") or {}
+            if parsed.get("summary"):
+                run_record["summary"] = str(parsed["summary"])
+            for f_item in parsed.get("findings") or []:
+                if f_item not in run_record["findings"]:
+                    run_record["findings"].append(f_item)
+            run_record["fixes"] = list(parsed.get("fixes") or [])
+            run_record["followups"] = list(parsed.get("followups") or [])
+
+            if not agy_res.get("ok"):
+                run_record["error"] = agy_res.get("error") or "agy invocation failed"
+                run_record["status"] = "failed"
+
+            if pass_key == "persona-e2e" and run_record["persona"]:
+                pnotes = list(parsed.get("persona_notes") or []) or run_record["findings"][:3]
+                record_persona_findings(PERSONA_HISTORY_PATH, date_str, run_record["persona"]["id"], pnotes)
+        else:
+            run_record["summary"] = "Dry/Phase-1-only run (--no-agy); deterministic checks and probes completed without LLM edits."
+
+        # Post-run git verification
+        repo_changes = collect_run_changes(selected_projects, before_snapshots)
+        run_record["repo_changes"] = _serialize_repo_changes(repo_changes)
+
+        # Update fingerprint baseline for clean passing repos in passes 1-3
+        if pass_key in ("audit", "perf", "legal") and run_record["status"] != "failed":
+            after_snapshots = snapshot_all(selected_projects)
+            pass_fp = fingerprints_db.setdefault(pass_key, {})
+            now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
+            for name in active_names:
+                qt_ok = bool((run_record["quick_tests"].get(name) or {}).get("ok"))
+                sc_ok = bool((run_record["scans"].get(name) or {}).get("ok"))
+                overlap = bool((repo_changes.get(name) or RepoChanges(name)).dirty_overlap_warning)
+                if qt_ok and sc_ok and not overlap:
+                    pass_fp[name] = {
+                        "fingerprint": after_snapshots[name].fingerprint,
+                        "clean": True,
+                        "checked_at": now_iso,
+                    }
+            _save_json_atomic(FINGERPRINTS_PATH, fingerprints_db)
+
+        if run_record["status"] == "running":
+            any_probe_fail = any(not p.get("ok", True) for p in run_record["probes"].values())
+            any_qt_fail = any(not q.get("ok", True) for q in run_record["quick_tests"].values())
+            run_record["status"] = "partial" if (any_probe_fail or any_qt_fail) else "completed"
+
+        run_record["duration_s"] = round(time.monotonic() - run_start, 2)
+        _save_json_atomic(RUNS_DIR / date_str / f"pass-{pass_key}.json", run_record)
+
+        # Record to Cephalo only when meaningful findings or verified commits exist
+        commits_count = sum(len(rc.commits) for rc in repo_changes.values())
+        if not args.dry_run and (commits_count > 0 or run_record["findings"] or run_record["fixes"]):
+            cat = {"audit": "security", "perf": "performance", "legal": "compliance", "persona-e2e": "ux_e2e"}[pass_key]
+            ceph_msg = (
+                f"Daily Pass {spec.number}/4 ({spec.title}) [{date_str}]: "
+                f"status={run_record['status']}, commits={commits_count}. "
+                + (run_record.get("summary") or "")
+            )
+            _record_to_cephalo(ceph_msg, cat)
+
+        embed = build_pass_embed(run_record)
+        discord_res = {"ok": True, "skipped": True}
+        if not args.no_discord:
+            discord_res = send_discord_embed(embed, dry_run=args.dry_run)
+
+        print(json.dumps({"run": run_record, "discord": discord_res, "embed": embed}, indent=2, ensure_ascii=False))
+        return 1 if run_record["status"] == "failed" else 0
+    except Exception as exc:
+        run_record["status"] = "failed"
+        run_record["error"] = f"Unhandled orchestrator error: {exc}"
+        run_record["duration_s"] = round(time.monotonic() - run_start, 2)
+        _save_json_atomic(RUNS_DIR / date_str / f"pass-{pass_key}.json", run_record)
+        if not args.no_discord:
+            send_discord_embed(build_pass_embed(run_record), dry_run=args.dry_run)
+        print(f"Pass failed: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        release_lock(lock_fh)
+
+
+def cmd_digest(args: argparse.Namespace) -> int:
+    ensure_runtime_dirs()
+    date_str = args.date or dt.date.today().isoformat()
+    day_dir = RUNS_DIR / date_str
+    records: list[dict[str, Any]] = []
+    if day_dir.is_dir():
+        for path in sorted(day_dir.glob("pass-*.json")):
+            rec = _load_json_dict(path)
+            if rec:
+                records.append(rec)
+
+    embed = build_daily_rollup_embed(date_str, records)
+    discord_res = {"ok": True, "skipped": True}
+    if not args.no_discord:
+        discord_res = send_discord_embed(embed, dry_run=args.dry_run)
+    print(json.dumps({"date": date_str, "passes_found": len(records), "discord": discord_res, "embed": embed}, indent=2, ensure_ascii=False))
+    return 0 if discord_res.get("ok", True) else 1
+
+
+def cmd_persona(args: argparse.Namespace) -> int:
+    ensure_runtime_dirs()
+    today = dt.date.today().isoformat()
+    if args.history:
+        hist = load_persona_history(PERSONA_HISTORY_PATH)
+        print(json.dumps(hist, indent=2, ensure_ascii=False))
+        return 0
+    chosen = select_daily_persona(PERSONA_HISTORY_PATH, date_str=today, force_new=bool(args.rotate))
+    recent = get_recent_persona_history(PERSONA_HISTORY_PATH, limit=5, exclude_date=today)
+    print(format_persona_brief(chosen, recent))
+    return 0
+
+
+def cmd_probe(args: argparse.Namespace) -> int:
+    ensure_runtime_dirs()
+    selected = parse_projects_arg(args.projects)
+    date_str = dt.date.today().isoformat()
+    shots_dir = LOGS_DIR / "runs" / date_str / "manual-probe-screenshots"
+    results = run_all_e2e_probes(list(selected.keys()), shots_dir, persona_mode=args.persona_mode)
+    print(json.dumps(results, indent=2, ensure_ascii=False))
+    all_ok = all(r.get("ok", False) for r in results.values())
+    return 0 if all_ok else 1
+
+
+def cmd_test_discord(args: argparse.Namespace) -> int:
+    embed = {
+        "title": "🟢 Routine Runner • Discord Integration Online",
+        "description": args.message,
+        "color": 0x2ECC71,
+        "footer": {"text": f"Model: Orchestrator (Neon) • {dt.date.today().isoformat()}"},
+    }
+    res = send_discord_embed(embed, dry_run=args.dry_run)
+    print(json.dumps(res, indent=2, ensure_ascii=False))
+    return 0 if res.get("ok") else 1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(description="Routine Runner — Scheduled multi-pass & Persona E2E orchestrator")
+    sub = ap.add_subparsers(dest="command", required=True)
+
+    run_p = sub.add_parser("run", help="Run a scheduled pass (audit|perf|legal|persona-e2e or 1..4)")
+    run_p.add_argument("--pass", dest="pass_name", required=True, help="Pass name or number (audit|perf|legal|persona-e2e|1..4)")
+    run_p.add_argument("--force", action="store_true", help="Ignore delta-skip baseline and force Phase 2 execution")
+    run_p.add_argument("--dry-run", action="store_true", help="Do not post live to Discord or record to Cephalo")
+    run_p.add_argument("--no-discord", action="store_true", help="Skip Discord notification")
+    run_p.add_argument("--no-agy", action="store_true", help="Run Phase 1 deterministic scans/E2E probes only (no LLM)")
+    run_p.add_argument("--projects", default="", help="Comma-separated subset of projects")
+
+    dig_p = sub.add_parser("digest", help="Send consolidated 0-token daily summary embed to Discord")
+    dig_p.add_argument("--date", default="", help="ISO date YYYY-MM-DD (default: today)")
+    dig_p.add_argument("--dry-run", action="store_true", help="Print payload without sending to Discord")
+    dig_p.add_argument("--no-discord", action="store_true", help="Skip Discord notification")
+
+    per_p = sub.add_parser("persona", help="Inspect or rotate today's adversarial Persona")
+    per_p.add_argument("--peek", action="store_true", help="Show today's persona (selecting one if none chosen yet)")
+    per_p.add_argument("--rotate", action="store_true", help="Force-pick a fresh persona for today")
+    per_p.add_argument("--history", action="store_true", help="Print persona rotation history JSON")
+
+    prb_p = sub.add_parser("probe", help="Run real-world E2E probes directly without calling agy")
+    prb_p.add_argument("--projects", default="", help="Comma-separated subset of projects")
+    prb_p.add_argument("--persona-mode", default="default", help="Browser probe perturbation mode")
+
+    td_p = sub.add_parser("test-discord", help="Verify Discord #work-log delivery")
+    td_p.add_argument("--message", default="Routine Runner test notification.", help="Message body")
+    td_p.add_argument("--dry-run", action="store_true", help="Validate config & embed without sending")
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command == "run":
+        return run_pass(args)
+    if args.command == "digest":
+        return cmd_digest(args)
+    if args.command == "persona":
+        return cmd_persona(args)
+    if args.command == "probe":
+        return cmd_probe(args)
+    if args.command == "test-discord":
+        return cmd_test_discord(args)
+    parser.print_help()
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
