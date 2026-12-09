@@ -6,5 +6,6 @@ __pycache__/
 !.env.example
 state/
 logs/
+reports/
 .pytest_cache/
 *.tmp

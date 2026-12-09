@@ -163,6 +163,13 @@ def _collect_browser_notes(project_label: str, checks_list: list[dict[str, Any]]
             notes.append(f"{label} has {dom['missingAlt']} img(s) missing alt")
         if dom.get("mainCount", 1) == 0:
             notes.append(f"{label} missing <main> landmark")
+        cq = chk.get("contentQuality") or {}
+        for de in (cq.get("deadEnds") or [])[:2]:
+            notes.append(f"{label} dead-end copy: {de}")
+        for rg in (cq.get("repeatedGroups") or [])[:2]:
+            notes.append(f"{label} repeated group title: {rg}")
+        for ds in (cq.get("duplicateStories") or [])[:2]:
+            notes.append(f"{label} duplicate story title: {ds}")
 
 
 def probe_getmynews(screenshots_dir: Path, persona_mode: str = "default") -> dict[str, Any]:
@@ -227,7 +234,7 @@ def probe_getmynews(screenshots_dir: Path, persona_mode: str = "default") -> dic
                     "--base-url",
                     base_url,
                     "--routes",
-                    "/,/today,/workbench,/not-found",
+                    "/,/today,/workbench,/channels,/not-found",
                     "--out-dir",
                     str(screenshots_dir),
                     "--persona-mode",
@@ -236,10 +243,11 @@ def probe_getmynews(screenshots_dir: Path, persona_mode: str = "default") -> dic
                     "getmynews",
                 ],
                 cwd=root,
-                timeout=120,
+                timeout=150,
             )
             probe_ok = probe_res["returncode"] == 0
             probe_detail = probe_res["stderr"] or ""
+            cold_stranger: dict[str, Any] = {}
             try:
                 parsed = json.loads(probe_res["stdout"])
                 s = parsed.get("summary", {})
@@ -249,12 +257,43 @@ def probe_getmynews(screenshots_dir: Path, persona_mode: str = "default") -> dic
                     f"overflow={s.get('overflows', 0)}, a11yWarn={s.get('a11yWarnings', 0)}"
                 )
                 _collect_browser_notes("getmynews", parsed.get("checks", []), notes, screenshots)
+                cold_stranger = parsed.get("coldStranger") or {}
+                if isinstance(cold_stranger, dict) and cold_stranger:
+                    for shot in cold_stranger.get("screenshots") or []:
+                        if shot and Path(shot).is_file():
+                            screenshots.append(shot)
+                    leaks = cold_stranger.get("defaultLeaks") or []
+                    checks.append(
+                        _check_result(
+                            "cold-stranger-default-leak",
+                            len(leaks) == 0,
+                            "; ".join(leaks[:3]) if leaks else "no leaked defaults",
+                        )
+                    )
+                    for leak in leaks[:3]:
+                        notes.append(f"getmynews COLD-LEAK: {leak}")
+                    ttfc_ms = int(cold_stranger.get("ttfcMs") or 0)
+                    stuck = bool(cold_stranger.get("stuckSpinner"))
+                    checks.append(
+                        _check_result(
+                            "cold-stranger-latency-ux",
+                            not stuck and ttfc_ms <= 5000,
+                            f"ttfcMs={ttfc_ms} stuckSpinner={stuck}",
+                        )
+                    )
+                    if stuck:
+                        notes.append(f"getmynews cold Start Reading stuck on loading spinner after {ttfc_ms}ms")
+                    elif ttfc_ms > 3000:
+                        notes.append(f"getmynews cold Start Reading slow TTFC ({ttfc_ms}ms)")
+                    for cq in (cold_stranger.get("contentQualityIssues") or [])[:3]:
+                        notes.append(f"getmynews cold content: {cq}")
             except json.JSONDecodeError:
                 probe_ok = False
             checks.append(_check_result("persona-browser-probe", probe_ok, probe_detail))
         else:
             checks.append(_check_result("playwright-e2e", False, "skipped: next dev failed to boot"))
             checks.append(_check_result("persona-browser-probe", False, "skipped: next dev failed to boot"))
+            cold_stranger = {}
     finally:
         stop_process_group(server_proc)
 
@@ -265,8 +304,9 @@ def probe_getmynews(screenshots_dir: Path, persona_mode: str = "default") -> dic
         "passed": passed_count,
         "total": len(checks),
         "checks": checks,
-        "notes": notes[:8],
+        "notes": notes[:10],
         "screenshots": screenshots,
+        "cold_stranger": cold_stranger,
     }
 
 
@@ -363,6 +403,10 @@ def probe_cephalo(screenshots_dir: Path, persona_mode: str = "default") -> dict[
                     f"overflow={s.get('overflows', 0)}, a11yWarn={s.get('a11yWarnings', 0)}"
                 )
                 _collect_browser_notes("cephalo wiki", parsed.get("uiChecks", []), notes, screenshots)
+                for leak in (parsed.get("defaultLeaks") or [])[:2]:
+                    notes.append(f"cephalo wiki default-leak: {leak}")
+                for cq in (parsed.get("contentQualityIssues") or [])[:2]:
+                    notes.append(f"cephalo wiki quality: {cq}")
             except json.JSONDecodeError:
                 wp_ok = False
             checks.append(_check_result("wiki-browser-api-probe", wp_ok, wp_detail))
@@ -460,6 +504,10 @@ def probe_quadrel(screenshots_dir: Path, persona_mode: str = "default") -> dict[
                     f"overflow={s.get('overflows', 0)}, a11yWarn={s.get('a11yWarnings', 0)}"
                 )
                 _collect_browser_notes("quadrel landing", parsed.get("uiChecks", []), notes, screenshots)
+                for leak in (parsed.get("defaultLeaks") or [])[:2]:
+                    notes.append(f"quadrel landing default-leak: {leak}")
+                for cq in (parsed.get("contentQualityIssues") or [])[:2]:
+                    notes.append(f"quadrel landing quality: {cq}")
                 for ac in parsed.get("apiChecks", []):
                     if not ac.get("passed"):
                         notes.append(f"quadrel API {ac['name']} expected {ac['expected']} got {ac['status']}")
@@ -829,29 +877,48 @@ def run_static_scanner(pass_key: str, project_name: str, project_path: Path) -> 
         leads_preview = "\n".join(leads_path.read_text(encoding="utf-8", errors="replace").splitlines()[:22])
 
     if pass_key == "audit":
-        summary = facts.get("summary", {})
-        sec = facts.get("security", {})
+        shape = facts.get("shape") or {}
+        sec = facts.get("security") or {}
+        dead = shape.get("dead") if isinstance(shape.get("dead"), dict) else {}
+        tests = facts.get("tests") or {}
+        sec_findings = sec.get("findings") or []
+        if not leads_preview:
+            preview_lines = []
+            for sf in sec_findings[:8]:
+                preview_lines.append(
+                    f"[sec:{sf.get('severity', '?')}] {sf.get('rule', '?')} @ {sf.get('file', '?')}:{sf.get('line', '?')}"
+                )
+            for u in (tests.get("untested_largest") or [])[:5]:
+                preview_lines.append(f"[untested] {u.get('file', '?')} ({u.get('lines', '?')} lines)")
+            leads_preview = "\n".join(preview_lines)
         return {
             "ok": True,
             "facts_path": str(facts_path),
-            "grade": summary.get("grade"),
-            "grades": summary.get("grades"),
-            "sec_count": sec.get("pattern_count", 0),
-            "dead_files": len(facts.get("dead_files", [])),
-            "tests": summary.get("tests"),
+            "grade": shape.get("grade_hint"),
+            "grades": shape.get("grades"),
+            "sec_count": len(sec_findings),
+            "dead_files": len(dead.get("unimported_files") or []),
+            "unused_exports": dead.get("unused_export_count", 0),
+            "tests": {
+                "tested": tests.get("modules_tested"),
+                "total": tests.get("modules_total"),
+            },
             "leads_preview": leads_preview,
         }
 
     if pass_key == "perf":
-        inv = facts.get("inventory", {})
-        leads = facts.get("leads", [])
+        inv = facts.get("inventory") or {}
+        cmds = facts.get("commands") or {}
+        tools = cmds.get("tools") or {}
+        leads = facts.get("leads") or []
         return {
             "ok": True,
             "facts_path": str(facts_path),
             "files": inv.get("files", 0),
-            "lines": inv.get("lines", 0),
+            "lines": inv.get("code_lines", 0),
             "leads_count": len(leads),
-            "missing_tools": facts.get("missing_tools", []),
+            "lead_note": facts.get("lead_note", ""),
+            "missing_tools": sorted(k for k, v in tools.items() if not v),
             "hot_files": [h.get("path") for h in (inv.get("hot_files") or [])[:5]],
             "leads_preview": leads_preview,
         }

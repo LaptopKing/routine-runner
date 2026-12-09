@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import sys
+import tempfile
 import unittest
 import urllib.error
 from pathlib import Path
@@ -178,6 +179,62 @@ class TestDiscordNotify(unittest.TestCase):
         )
         self.assertEqual(rollup_all["color"], COLOR_GREEN)
         self.assertIn("Pass 5", rollup_all["fields"][0]["value"])
+
+    def test_send_discord_embed_with_markdown_attachment(self) -> None:
+        captured: dict[str, object] = {}
+
+        def fake_urlopen(req: object, timeout: int = 15) -> _FakeResp:
+            captured["content_type"] = req.get_header("Content-type")  # type: ignore[attr-defined]
+            captured["data"] = req.data  # type: ignore[attr-defined]
+            return _FakeResp(status=200)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            report_md = Path(tmp) / "pass-persona-e2e.md"
+            report_md.write_text("# Builder Report\n\n- Found leak\n", encoding="utf-8")
+            cfg = DiscordConfig(mode="bot", bot_token="fake-token", channel_id="12345", source="test")
+            res = send_discord_embed({"title": "With report"}, config=cfg, attachment_path=report_md, urlopen_fn=fake_urlopen)
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["attachment"], "pass-persona-e2e.md")
+        ctype = str(captured["content_type"])
+        self.assertTrue(ctype.startswith("multipart/form-data; boundary="))
+        body = bytes(captured["data"]).decode("utf-8")
+        self.assertIn('name="payload_json"', body)
+        self.assertIn('filename="pass-persona-e2e.md"', body)
+        self.assertIn("# Builder Report", body)
+
+    def test_build_pass_embed_structured_findings_and_proposals(self) -> None:
+        rec = {
+            "date": "2026-12-09",
+            "pass_key": "persona-e2e",
+            "pass_number": 4,
+            "pass_title": "Real-World E2E",
+            "status": "completed",
+            "findings": [
+                {
+                    "project": "getmynews",
+                    "area": "security",
+                    "severity": "critical",
+                    "journey": "/channels",
+                    "evidence": "prefilled webhook",
+                    "fix": "blank defaults",
+                    "status": "fixed",
+                }
+            ],
+            "fixes": ["Blanked delivery settings"],
+            "feature_and_logic_proposals": ["Add instant alert option for Discord/Telegram"],
+            "report_path": "/tmp/pass-persona-e2e.md",
+            "repo_changes": {},
+            "agy_usage": {},
+            "duration_s": 12.0,
+            "model": "gemini-pro-orchestrator-neon",
+        }
+        embed = build_pass_embed(rec)
+        names = [f["name"] for f in embed["fields"]]
+        self.assertIn("💡 Product & Business-Logic Proposals", names)
+        findings_val = next(f["value"] for f in embed["fields"] if f["name"] == "🔍 Key Findings")
+        self.assertIn("[CRITICAL] **getmynews**", findings_val)
+        self.assertIn("Report: pass-persona-e2e.md", embed["footer"]["text"])
 
 
 if __name__ == "__main__":

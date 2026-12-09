@@ -26,6 +26,7 @@ from config import (
     PASS_SPECS,
     PERSONA_HISTORY_PATH,
     PRIORITY_PROJECTS,
+    REPORTS_DIR,
     RUNS_DIR,
     SA_HISTORY_PATH,
     ProjectSpec,
@@ -38,6 +39,11 @@ from discord_notify import (
     build_daily_rollup_embed,
     build_pass_embed,
     send_discord_embed,
+)
+from reports import (
+    render_daily_digest_md,
+    render_pass_report_md,
+    write_report,
 )
 from e2e_probes import (
     run_all_e2e_probes,
@@ -158,9 +164,57 @@ def extract_summary_json(response_text: str) -> dict[str, Any]:
         "summary": " ".join(first_lines)[:300] if first_lines else "Completed pass.",
         "findings": [],
         "fixes": [],
+        "feature_and_logic_proposals": [],
         "persona_notes": [],
         "followups": [],
     }
+
+
+def _apply_parsed_summary(run_record: dict[str, Any], parsed: dict[str, Any]) -> None:
+    """Merge structured Phase 2 JSON fields into run_record without duplicate findings."""
+    if parsed.get("summary"):
+        run_record["summary"] = str(parsed["summary"])
+    for f_item in parsed.get("findings") or []:
+        if f_item not in run_record["findings"]:
+            run_record["findings"].append(f_item)
+    run_record["fixes"] = list(parsed.get("fixes") or [])
+    proposals = run_record.setdefault("feature_and_logic_proposals", [])
+    for p_item in parsed.get("feature_and_logic_proposals") or []:
+        if p_item not in proposals:
+            proposals.append(p_item)
+    run_record["followups"] = list(parsed.get("followups") or [])
+
+
+def _write_and_attach_report(
+    run_record: dict[str, Any],
+    date_str: str,
+    *,
+    write_md: bool = True,
+) -> Path | None:
+    """Render and persist reports/<date>/pass-<key>.md, recording report_path on run_record."""
+    if not write_md:
+        return None
+    report_path = REPORTS_DIR / date_str / f"pass-{run_record['pass_key']}.md"
+    write_report(report_path, render_pass_report_md(run_record))
+    run_record["report_path"] = str(report_path)
+    return report_path
+
+
+def _format_project_promises(active_names: list[str]) -> list[str]:
+    """Render core product promises, critical journeys, and business-logic checks per repo."""
+    out: list[str] = [
+        "### Product Promises, Critical Journeys & Business Logic to Audit",
+    ]
+    for name in active_names:
+        spec = PRIORITY_PROJECTS[name]
+        promises = " | ".join(spec.core_promises) or "Clean behavior"
+        journeys = " | ".join(spec.critical_journeys) or "Primary entrypoint"
+        logic = " | ".join(spec.business_logic_checks) or "Edge-case inputs"
+        out.append(f"- **`{name}`**:")
+        out.append(f"  - Core promises: {promises}")
+        out.append(f"  - Critical journeys: {journeys}")
+        out.append(f"  - Business-logic checks: {logic}")
+    return out
 
 
 def _format_dirty_guardrail(before: dict[str, RepoSnapshot], active_names: list[str]) -> str:
@@ -199,7 +253,7 @@ def build_agy_prompt(
     power_mode, max_subagents = detect_power_governor()
 
     lines: list[str] = [
-        f"You are running Daily Pass {spec.number}/4: **{spec.title}** on `{date_str}`.",
+        f"You are running Daily Pass {spec.number}/{len(PASS_SPECS)}: **{spec.title}** on `{date_str}`.",
         f"Active target repositories (all equal priority; special focus on `getmynews` and `cephalo`): {', '.join(active_names)}.",
         f"Hardware Power Governor: `{power_mode}` — max `{max_subagents}` subagent(s) at once if needed.",
     ]
@@ -209,15 +263,28 @@ def build_agy_prompt(
             + ", ".join(f"`{k}` ({v})" for k, v in skipped_repos.items())
         )
     lines.append("")
+    lines.extend(_format_project_promises(active_names))
+    lines.append("")
 
     if pass_key in ("audit", "perf", "legal"):
+        pass_lens = {
+            "audit": (
+                "- Apply an **Adam-grade Builder Review** security lens beyond static scanners: check first-visit/unauthenticated state and `/channels`/settings defaults for leaked webhooks, IDs, or hardcoded secrets, broken core user flows/tests, and product-promise failures."
+            ),
+            "perf": (
+                "- Apply an **Adam-grade Builder Review** latency lens: measure real cold TTFC latency, stuck spinners (>5s without skeleton/curated content), synchronous request waterfalls, and algorithmic hotspots BEFORE and AFTER editing."
+            ),
+            "legal": (
+                "- Apply an **Adam-grade Builder Review** compliance & truth-in-copy lens: verify privacy-by-default (no pre-enabled third-party webhooks/chat IDs on cold visit), accurate cadence/feature wording vs actual options (e.g. instant alert vs fixed digest), licenses, and secret/PII hygiene."
+            ),
+        }[pass_key]
         lines.extend(
             [
-                "### Phase 2 Mission",
-                f"- Triage ONLY the active repositories above using the Phase 1 deterministic scan & unit test data below.",
-                "- Avoid reading entire files; read only specific lines around flagged leads or failing tests.",
-                "- Apply ONLY verified, genuinely useful, behavior-preserving fixes (skip cosmetic/noisy edits).",
-                "- For `perf`, benchmark or measure timing before & after any optimization.",
+                "### Phase 2 Mission (Builder Review Depth)",
+                "- Triage ONLY the active repositories above using Phase 1 deterministic scan, test data, and the Core Promises above.",
+                pass_lens,
+                "- Avoid reading entire files; read only specific lines around flagged leads, business logic, or failing tests.",
+                "- Fix the highest-impact verified bugs or promise gaps cleanly (skip cosmetic/noisy edits). Put non-trivial product/logic ideas into `feature_and_logic_proposals`.",
                 "- Re-run the affected repo's tests after editing; revert YOUR own broken edits immediately if checks fail.",
                 "",
                 "### Phase 1 Deterministic Results",
@@ -235,12 +302,12 @@ def build_agy_prompt(
     else:
         lines.extend(
             [
-                "### Phase 2 Mission — Real-World E2E & Adversarial Persona Attack",
-                "- Today you embody the assigned **Attack Persona** below to stress-test **UI, UX, and DX** (plus product usability) across the active projects.",
-                "- Phase 1 already executed real-world builds, unit tests, ephemeral local servers, CLI checks, and Playwright browser probes.",
-                "- Visually inspect key Playwright screenshots below with `read_file` when reviewing UI/layout/contrast/responsive issues.",
-                "- Perform targeted ad-hoc real-world usage checks from your Persona's angle (real CLI commands, HTTP edge cases, Playwright checks, accessibility/layout inspection).",
-                "- Fix the **1 to 3 highest-impact real bugs, broken tests, UI/UX flaws, or DX rough edges** you confirm across the projects (prioritizing `getmynews` and `cephalo` when issues exist there). Re-run affected tests AND real E2E probes after editing before committing!",
+                "### Phase 2 Mission — Cold-Stranger Builder Review & Adversarial Persona Attack",
+                "- Embody the assigned **Attack Persona** AND perform an **Adam-grade Builder Review** across UI, UX, DX, cold-stranger onboarding, core promises, and business logic.",
+                "- Phase 1 ran BOTH unmocked **Cold-Stranger** incognito checks (default secret/webhook leaks, cold TTFC latency, stuck spinners, real feed/summary quality) AND authenticated multi-viewport E2E probes + CLI/unit tests.",
+                "- Visually inspect key Playwright screenshots (especially `*_cold_start_*`, `*_cold_channels_*`, desktop & mobile) with `read_file` when checking layout, empty states, or contrast.",
+                "- Test real core journeys from scratch (API edge cases, real data deduplication/summarization, landing claims vs UI options) and record concrete product/logic ideas in `feature_and_logic_proposals`.",
+                "- Fix the **1 to 3 highest-impact real bugs, default leaks, promise gaps, UI/UX flaws, or DX rough edges** you confirm (prioritizing `getmynews` and `cephalo`). Re-run affected unit tests AND real E2E probes after editing before committing!",
                 "",
             ]
         )
@@ -251,12 +318,20 @@ def build_agy_prompt(
         for name in active_names:
             pr = probes.get(name, {})
             lines.append(f"#### `{name}` (`{PRIORITY_PROJECTS[name].path}` | ok=`{pr.get('ok')}` {pr.get('passed')}/{pr.get('total')})")
+            cs = pr.get("cold_stranger")
+            if isinstance(cs, dict) and cs:
+                lines.append(
+                    "- Cold-Stranger Unmocked Audit: "
+                    f"ttfcMs=`{cs.get('ttfcMs')}`, stuckSpinner=`{cs.get('stuckSpinner')}`, "
+                    f"defaultLeaks=`{len(cs.get('defaultLeaks') or [])}`, "
+                    f"contentQualityIssues=`{len(cs.get('contentQualityIssues') or [])}`"
+                )
             for chk in pr.get("checks", []):
                 mark = "PASS" if chk.get("passed") else "FAIL"
                 detail = f" — {chk['detail']}" if chk.get("detail") else ""
                 lines.append(f"- [{mark}] `{chk.get('name')}`{detail}")
             if pr.get("notes"):
-                lines.append("- Observed UI/UX/DX notes: " + " | ".join(pr["notes"]))
+                lines.append("- Observed UI/UX/DX/Builder Notes: " + " | ".join(pr["notes"]))
             if pr.get("screenshots"):
                 lines.append("- Screenshots: " + ", ".join(pr["screenshots"]))
 
@@ -266,12 +341,24 @@ def build_agy_prompt(
         [
             "",
             "### Required Final Output Format",
-            "Finish with a concise explanation AND end your response with a fenced ```json block matching this exact schema:",
+            "Finish with a concise explanation AND end your response with a fenced ```json block matching this schema:",
             "```json",
             "{",
             '  "summary": "1-2 sentence overview of what was tested, found, and fixed",',
-            '  "findings": ["concrete verified issue or observation (max 6)"],',
-            '  "fixes": ["concrete fix implemented + verified (max 5)"],',
+            '  "findings": [',
+            '    {',
+            '      "project": "repo-name",',
+            '      "area": "security|ux|perf|business_logic|legal|dx|ui",',
+            '      "severity": "critical|high|medium|low",',
+            '      "journey": "route, CLI subcommand, or workflow tested",',
+            '      "evidence": "concrete observation, measurement, or symbol/line reference",',
+            '      "impact": "why a real first-time user or operator cares",',
+            '      "fix": "action taken or proposed",',
+            '      "status": "fixed|open"',
+            '    }',
+            '  ],',
+            '  "fixes": ["concrete verified fix implemented (max 5)"],',
+            '  "feature_and_logic_proposals": ["concrete feature or business-logic improvement proposal (max 4)"],',
             '  "persona_notes": ["1-line summary of angles attacked today (Pass 4 only)"],',
             '  "followups": ["remaining deferred item if any (max 4)"]',
             "}",
@@ -463,8 +550,11 @@ def _build_script_anything_prompt(
 
     lines.extend([
         "",
-        "### Mission & Hard Constraints",
-        "- Implement the **single highest-impact concrete improvement** to `script-anything` that pushes real-world usefulness, token efficiency, speed, or extraction/operation precision upward (for example: fixing weakest checks like TS/JS arrow-function outline recall, compact output modes, `batch` step chaining, or real A/B task friction).",
+        *_format_project_promises(["script-anything"]),
+        "",
+        "### Mission & Hard Constraints (Builder Review)",
+        "- Implement the **single highest-impact concrete improvement** to `script-anything` that pushes real-world usefulness, token efficiency, speed, or extraction/operation precision upward (e.g., fixing weakest checks, compact output modes, `batch` step chaining, CLI UX/error precision, or real A/B task friction).",
+        "- Challenge tool output quality and README/SKILL claims with real inputs (does a command save tokens AND give clean, complete, non-broken answers?). Put any bigger feature or algorithm ideas into `feature_and_logic_proposals`.",
         "- Python 3.10+ **stdlib only**, cross-platform (Windows, Linux, macOS: `pathlib.Path`, `.as_posix()`, `newline=''` for CRLF, `stdin=DEVNULL`, explicit `timeout`).",
         "- **Doc Guardrail (enforced by tests):** NEVER use em-dashes (`\u2014`) or banned words (`harness`, `leverage`, `streamline`, `utilize`, `seamless`, `paradigm`, etc.) in `SKILL.md`, `README.md`, or `references/cross-platform-patterns.md`.",
         "- Verify ALL changes before committing by running:",
@@ -479,8 +569,20 @@ def _build_script_anything_prompt(
         "```json",
         "{",
         '  "summary": "1-2 sentence summary of what was measured and improved",',
-        '  "findings": ["weakest check or A/B friction discovered (max 5)"],',
+        '  "findings": [',
+        '    {',
+        '      "project": "script-anything",',
+        '      "area": "precision|perf|dx|business_logic",',
+        '      "severity": "critical|high|medium|low",',
+        '      "journey": "subcommand or benchmark check",',
+        '      "evidence": "exact metric delta or edge case observed",',
+        '      "impact": "why agent token/time/accuracy suffers",',
+        '      "fix": "fix implemented or proposed",',
+        '      "status": "fixed|open"',
+        '    }',
+        '  ],',
         '  "fixes": ["concrete verified improvement implemented (max 4)"],',
+        '  "feature_and_logic_proposals": ["concrete next feature or precision/efficiency upgrade idea (max 3)"],',
         '  "followups": ["next bottleneck to target tomorrow (max 3)"]',
         "}",
         "```",
@@ -506,9 +608,10 @@ def _run_script_anything_pass(
         run_record["status"] = "failed"
         run_record["error"] = f"Before benchmark failed: {meas_before.get('error')}"
         run_record["duration_s"] = round(time.monotonic() - run_start, 2)
+        report_path = _write_and_attach_report(run_record, date_str)
         _save_json_atomic(RUNS_DIR / date_str / f"pass-{spec.key}.json", run_record)
         if not args.no_discord:
-            send_discord_embed(build_pass_embed(run_record), dry_run=args.dry_run)
+            send_discord_embed(build_pass_embed(run_record), attachment_path=report_path, dry_run=args.dry_run)
         return 1
 
     before_det = meas_before["report"]
@@ -552,13 +655,7 @@ def _run_script_anything_pass(
         run_record["agy_usage"] = agy_res.get("usage") or {}
         run_record["conversation_id"] = agy_res.get("conversation_id") or ""
         parsed = agy_res.get("parsed_summary") or {}
-        if parsed.get("summary"):
-            run_record["summary"] = str(parsed["summary"])
-        for f_item in parsed.get("findings") or []:
-            if f_item not in run_record["findings"]:
-                run_record["findings"].append(f_item)
-        run_record["fixes"] = list(parsed.get("fixes") or [])
-        run_record["followups"] = list(parsed.get("followups") or [])
+        _apply_parsed_summary(run_record, parsed)
         if not agy_res.get("ok"):
             run_record["error"] = agy_res.get("error") or "agy invocation failed"
             run_record["status"] = "failed"
@@ -607,6 +704,7 @@ def _run_script_anything_pass(
         run_record["status"] = "completed" if qt_after.get("ok") else "partial"
 
     run_record["duration_s"] = round(time.monotonic() - run_start, 2)
+    report_path = _write_and_attach_report(run_record, date_str)
     _save_json_atomic(RUNS_DIR / date_str / f"pass-{spec.key}.json", run_record)
 
     if not args.dry_run:
@@ -633,7 +731,7 @@ def _run_script_anything_pass(
     embed = build_pass_embed(run_record)
     discord_res = {"ok": True, "skipped": True}
     if not args.no_discord:
-        discord_res = send_discord_embed(embed, dry_run=args.dry_run)
+        discord_res = send_discord_embed(embed, attachment_path=report_path, dry_run=args.dry_run)
 
     print(json.dumps({"run": run_record, "discord": discord_res, "embed": embed}, indent=2, ensure_ascii=False))
     return 1 if run_record["status"] == "failed" else 0
@@ -680,7 +778,9 @@ def run_pass(args: argparse.Namespace) -> int:
         "persona": None,
         "findings": [],
         "fixes": [],
+        "feature_and_logic_proposals": [],
         "followups": [],
+        "report_path": "",
         "repo_changes": {},
         "agy_usage": {},
         "conversation_id": "",
@@ -782,13 +882,7 @@ def run_pass(args: argparse.Namespace) -> int:
             run_record["agy_usage"] = agy_res.get("usage") or {}
             run_record["conversation_id"] = agy_res.get("conversation_id") or ""
             parsed = agy_res.get("parsed_summary") or {}
-            if parsed.get("summary"):
-                run_record["summary"] = str(parsed["summary"])
-            for f_item in parsed.get("findings") or []:
-                if f_item not in run_record["findings"]:
-                    run_record["findings"].append(f_item)
-            run_record["fixes"] = list(parsed.get("fixes") or [])
-            run_record["followups"] = list(parsed.get("followups") or [])
+            _apply_parsed_summary(run_record, parsed)
 
             if not agy_res.get("ok"):
                 run_record["error"] = agy_res.get("error") or "agy invocation failed"
@@ -804,8 +898,8 @@ def run_pass(args: argparse.Namespace) -> int:
         repo_changes = collect_run_changes(selected_projects, before_snapshots)
         run_record["repo_changes"] = _serialize_repo_changes(repo_changes)
 
-        # Update fingerprint baseline for clean passing repos in passes 1-3
-        if pass_key in ("audit", "perf", "legal") and run_record["status"] != "failed":
+        # Update fingerprint baseline for clean passing repos in passes 1-3 (skipped on dry-run)
+        if pass_key in ("audit", "perf", "legal") and not args.dry_run and run_record["status"] != "failed":
             after_snapshots = snapshot_all(selected_projects)
             pass_fp = fingerprints_db.setdefault(pass_key, {})
             now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
@@ -827,6 +921,7 @@ def run_pass(args: argparse.Namespace) -> int:
             run_record["status"] = "partial" if (any_probe_fail or any_qt_fail) else "completed"
 
         run_record["duration_s"] = round(time.monotonic() - run_start, 2)
+        report_path = _write_and_attach_report(run_record, date_str)
         _save_json_atomic(RUNS_DIR / date_str / f"pass-{pass_key}.json", run_record)
 
         # Record to Cephalo only when meaningful findings or verified commits exist
@@ -849,7 +944,7 @@ def run_pass(args: argparse.Namespace) -> int:
         embed = build_pass_embed(run_record)
         discord_res = {"ok": True, "skipped": True}
         if not args.no_discord:
-            discord_res = send_discord_embed(embed, dry_run=args.dry_run)
+            discord_res = send_discord_embed(embed, attachment_path=report_path, dry_run=args.dry_run)
 
         print(json.dumps({"run": run_record, "discord": discord_res, "embed": embed}, indent=2, ensure_ascii=False))
         return 1 if run_record["status"] == "failed" else 0
@@ -857,9 +952,14 @@ def run_pass(args: argparse.Namespace) -> int:
         run_record["status"] = "failed"
         run_record["error"] = f"Unhandled orchestrator error: {exc}"
         run_record["duration_s"] = round(time.monotonic() - run_start, 2)
+        report_path: Path | None = None
+        try:
+            report_path = _write_and_attach_report(run_record, date_str)
+        except Exception:
+            report_path = None
         _save_json_atomic(RUNS_DIR / date_str / f"pass-{pass_key}.json", run_record)
         if not args.no_discord:
-            send_discord_embed(build_pass_embed(run_record), dry_run=args.dry_run)
+            send_discord_embed(build_pass_embed(run_record), attachment_path=report_path, dry_run=args.dry_run)
         print(f"Pass failed: {exc}", file=sys.stderr)
         return 1
     finally:
@@ -877,11 +977,31 @@ def cmd_digest(args: argparse.Namespace) -> int:
             if rec:
                 records.append(rec)
 
+    digest_path = REPORTS_DIR / date_str / "daily-builder-digest.md"
+    write_report(digest_path, render_daily_digest_md(date_str, records))
+
     embed = build_daily_rollup_embed(date_str, records)
+    footer = dict(embed.get("footer") or {})
+    footer_text = str(footer.get("text") or "").strip()
+    footer["text"] = f"{footer_text} | Report: {digest_path.name}" if footer_text else f"Report: {digest_path.name}"
+    embed["footer"] = footer
+
     discord_res = {"ok": True, "skipped": True}
     if not args.no_discord:
-        discord_res = send_discord_embed(embed, dry_run=args.dry_run)
-    print(json.dumps({"date": date_str, "passes_found": len(records), "discord": discord_res, "embed": embed}, indent=2, ensure_ascii=False))
+        discord_res = send_discord_embed(embed, attachment_path=digest_path, dry_run=args.dry_run)
+    print(
+        json.dumps(
+            {
+                "date": date_str,
+                "passes_found": len(records),
+                "report_path": str(digest_path),
+                "discord": discord_res,
+                "embed": embed,
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+    )
     return 0 if discord_res.get("ok", True) else 1
 
 
@@ -910,13 +1030,25 @@ def cmd_probe(args: argparse.Namespace) -> int:
 
 
 def cmd_test_discord(args: argparse.Namespace) -> int:
+    attach_path: Path | None = None
+    if getattr(args, "attach", ""):
+        attach_path = Path(args.attach).expanduser()
+        if not attach_path.is_file():
+            res = {"ok": False, "error": f"Attachment not found: {attach_path}"}
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+            return 1
     embed = {
         "title": "🟢 Routine Runner • Discord Integration Online",
         "description": args.message,
         "color": 0x2ECC71,
-        "footer": {"text": f"Model: Orchestrator (Neon) • {dt.date.today().isoformat()}"},
+        "footer": {
+            "text": (
+                f"Model: Orchestrator (Neon) • {dt.date.today().isoformat()}"
+                + (f" | Report: {attach_path.name}" if attach_path else "")
+            )
+        },
     }
-    res = send_discord_embed(embed, dry_run=args.dry_run)
+    res = send_discord_embed(embed, attachment_path=attach_path, dry_run=args.dry_run)
     print(json.dumps(res, indent=2, ensure_ascii=False))
     return 0 if res.get("ok") else 1
 
@@ -950,6 +1082,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     td_p = sub.add_parser("test-discord", help="Verify Discord #work-log delivery")
     td_p.add_argument("--message", default="Routine Runner test notification.", help="Message body")
+    td_p.add_argument("--attach", default="", help="Optional .md/.txt file to attach to the Discord message")
     td_p.add_argument("--dry-run", action="store_true", help="Validate config & embed without sending")
     return ap
 

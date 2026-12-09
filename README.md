@@ -1,6 +1,6 @@
 # Routine Runner
 
-OS-scheduled multi-pass maintenance, real-world E2E verification, ScriptAnything Token/Time/Precision benchmarking, and daily rotating Persona UX/UI/DX attack orchestrator for priority projects.
+OS-scheduled multi-pass Builder Review, Cold-Stranger E2E verification, ScriptAnything Token/Time/Precision benchmarking, and daily rotating Persona UX/UI/DX attack orchestrator for priority projects. Each pass writes a structured Markdown report under `reports/<date>/` and attaches it to the Discord `#work-log` embed.
 
 ## Managed Projects
 - `cephalo` (`/home/strider/projects/cephalo`) — Special focus (`cli-dx`, `mcp-dx`, `daemon-api`, `web-ui`, `ux`)
@@ -25,5 +25,5 @@ python3 runner.py run --pass {audit|perf|legal|persona-e2e|script-anything} [--f
 python3 runner.py digest [--date YYYY-MM-DD] [--dry-run] [--no-discord]
 python3 runner.py persona [--peek|--rotate|--history]
 python3 runner.py probe [--projects p1,p2] [--persona-mode default]
-python3 runner.py test-discord [--message "..."]
+python3 runner.py test-discord [--message "..."] [--attach reports/YYYY-MM-DD/pass-audit.md]
 ```

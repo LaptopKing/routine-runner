@@ -62,6 +62,20 @@ class TestGitSafety(unittest.TestCase):
         self.assertEqual(len(ch_warn.commits), 2)
         self.assertEqual(ch_warn.dirty_overlap_warning, ["wip.txt"])
 
+    def test_collapsed_untracked_directory_overlap(self) -> None:
+        frames_dir = self.repo / "generated_frames"
+        frames_dir.mkdir()
+        (frames_dir / "f001.png").write_text("img1", encoding="utf-8")
+        (frames_dir / "f002.png").write_text("img2", encoding="utf-8")
+
+        before = {"sample": snapshot_repo("sample", self.repo)}
+        self.assertEqual(before["sample"].untracked_files, ("generated_frames/",))
+
+        _git(self.repo, "add", "generated_frames/f001.png")
+        _git(self.repo, "commit", "-m", "accidentally committed untracked frame")
+        ch = collect_run_changes({"sample": SimpleNamespace(path=self.repo)}, before)["sample"]
+        self.assertEqual(ch.dirty_overlap_warning, ["generated_frames/f001.png"])
+
     def test_delta_skip_logic(self) -> None:
         snap = snapshot_repo("sample", self.repo)
         now = dt.datetime(2026, 12, 8, 12, 0, tzinfo=dt.timezone.utc)

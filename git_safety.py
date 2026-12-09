@@ -84,7 +84,7 @@ def snapshot_repo(name: str, repo_path: Path) -> RepoSnapshot:
     branch_res = _git(repo_path, "rev-parse", "--abbrev-ref", "HEAD")
     branch = branch_res.stdout.strip() if branch_res.returncode == 0 else ""
 
-    status_res = _git(repo_path, "status", "--porcelain=v1", "-uall")
+    status_res = _git(repo_path, "status", "--porcelain=v1")
     porcelain = status_res.stdout if status_res.returncode == 0 else ""
     dirty_files, untracked_files = _parse_porcelain(porcelain)
 
@@ -133,6 +133,12 @@ def _commit_shortstat(repo_path: Path, commit_sha: str) -> str:
     return ""
 
 
+def _matches_preexisting(path: str, preexisting_set: set[str]) -> bool:
+    if path in preexisting_set:
+        return True
+    return any(entry.endswith("/") and path.startswith(entry) for entry in preexisting_set)
+
+
 def collect_run_changes(projects: dict[str, Any], before: dict[str, RepoSnapshot]) -> dict[str, RepoChanges]:
     """Compare post-run repo state against pre-run snapshots to attribute commits and detect WIP overlap."""
     changes: dict[str, RepoChanges] = {}
@@ -157,7 +163,7 @@ def collect_run_changes(projects: dict[str, Any], before: dict[str, RepoSnapshot
                         continue
                     full_sha, short_sha, subject = parts
                     touched = _commit_touched_files(spec.path, full_sha)
-                    overlap = sorted(touched & preexisting_set)
+                    overlap = sorted(p for p in touched if _matches_preexisting(p, preexisting_set))
                     if overlap:
                         item.dirty_overlap_warning.extend(overlap)
                     item.commits.append(
@@ -169,7 +175,7 @@ def collect_run_changes(projects: dict[str, Any], before: dict[str, RepoSnapshot
                     )
 
         current_dirty = set(cur.dirty_files) | set(cur.untracked_files)
-        item.new_dirty_files = sorted(current_dirty - preexisting_set)
+        item.new_dirty_files = sorted(p for p in current_dirty if not _matches_preexisting(p, preexisting_set))
         item.dirty_overlap_warning = sorted(set(item.dirty_overlap_warning))
         changes[name] = item
     return changes

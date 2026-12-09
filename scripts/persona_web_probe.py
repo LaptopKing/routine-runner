@@ -136,6 +136,35 @@ def audit_dom(page: Any) -> dict[str, Any]:
     )
 
 
+def audit_default_leaks_and_quality(page: Any) -> dict[str, Any]:
+    return page.evaluate(
+        """() => {
+            const leaks = [];
+            const quality = [];
+            const webhookRe = /https?:\\/\\/(?:ptb\\.|canary\\.)?(?:discord|discordapp)\\.com\\/api\\/webhooks\\/[0-9]+\\/[A-Za-z0-9._-]+/i;
+            const secretHintRe = /(webhook|chat.?id|telegram|token|api.?key|secret)/i;
+
+            for (const el of Array.from(document.querySelectorAll("input, textarea"))) {
+                const val = (el.value || "").trim();
+                if (!val) continue;
+                const hint = `${el.name || ""} ${el.id || ""} ${el.placeholder || ""} ${el.getAttribute("aria-label") || ""}`.trim();
+                if (webhookRe.test(val)) {
+                    leaks.push(`prefilled Discord webhook URL in input (${hint || "unnamed"})`);
+                } else if (secretHintRe.test(hint) && val.length >= 5) {
+                    const kind = /^\\d+$/.test(val) ? `numeric_id(len=${val.length})` : `value(len=${val.length})`;
+                    leaks.push(`prefilled sensitive default ${kind} in input (${hint})`);
+                }
+            }
+
+            const bodyText = document.body?.innerText || "";
+            if (/\\b(undefined|nan)\\b/i.test(bodyText)) {
+                quality.push("literal undefined/NaN rendered in visible DOM");
+            }
+            return { leaks, quality };
+        }"""
+    )
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--base-url", required=True)
@@ -167,6 +196,8 @@ def main() -> int:
     page_errors_total = 0
     overflow_total = 0
     a11y_warnings = 0
+    default_leaks: list[str] = []
+    quality_issues: list[str] = []
 
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True)
@@ -190,11 +221,15 @@ def main() -> int:
                 status = 0
                 dom: dict[str, Any] = {}
                 nav_err = ""
+                ttfc_ms = 0
                 shot = out_dir / f"{args.prefix}_{vp['name']}.png"
                 try:
+                    import time as _time
+                    t0 = _time.monotonic()
                     resp = page.goto(args.base_url, wait_until="domcontentloaded", timeout=25000)
                     status = resp.status if resp else 0
                     page.wait_for_timeout(400)
+                    ttfc_ms = int((_time.monotonic() - t0) * 1000)
                     if args.persona_mode == "zoom-200":
                         page.evaluate("document.documentElement.style.zoom = '2'")
                         page.wait_for_timeout(120)
@@ -202,6 +237,10 @@ def main() -> int:
                         for _ in range(5):
                             page.keyboard.press("Tab")
                     dom = audit_dom(page)
+                    if vp["name"] == "desktop":
+                        lq = audit_default_leaks_and_quality(page)
+                        default_leaks.extend(lq.get("leaks") or [])
+                        quality_issues.extend(lq.get("quality") or [])
                     page.screenshot(path=str(shot), full_page=False)
                 except Exception as exc:
                     nav_err = str(exc)[:220]
@@ -223,6 +262,7 @@ def main() -> int:
                     {
                         "viewport": vp["name"],
                         "httpStatus": status,
+                        "ttfcMs": ttfc_ms,
                         "passed": passed,
                         "navError": nav_err,
                         "consoleErrors": console_errs,
@@ -246,6 +286,8 @@ def main() -> int:
         "personaMode": args.persona_mode,
         "uiChecks": ui_checks,
         "apiChecks": api_checks,
+        "defaultLeaks": sorted(set(default_leaks)),
+        "contentQualityIssues": sorted(set(quality_issues)),
         "summary": {
             "totalChecks": total_checks,
             "passed": passed_checks,
@@ -254,10 +296,11 @@ def main() -> int:
             "pageErrors": page_errors_total,
             "overflows": overflow_total,
             "a11yWarnings": a11y_warnings,
+            "defaultLeaks": len(set(default_leaks)),
         },
     }
     print(json.dumps(report, indent=2))
-    return 1 if failed_checks > 0 else 0
+    return 1 if (failed_checks > 0 or len(default_leaks) > 0) else 0
 
 
 if __name__ == "__main__":

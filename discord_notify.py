@@ -7,10 +7,13 @@ import os
 import time
 import urllib.error
 import urllib.request
+import uuid
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from config import ANVIL_ENV_PATH, ENV_PATH, PASS_SPECS, PRIORITY_PROJECTS, load_dotenv_file
+from reports import format_finding_one_liner
 
 DISCORD_API_BASE = "https://discord.com/api/v10"
 
@@ -131,46 +134,95 @@ def _retry_delay_from_http_error(exc: urllib.error.HTTPError, body: str) -> floa
     return 2.0
 
 
+def _build_multipart_payload(payload_json: dict[str, Any], attachment_path: Path) -> tuple[bytes, str]:
+    """Encode Discord payload_json and a file attachment as multipart/form-data."""
+    boundary = f"----RoutineRunnerBoundary{uuid.uuid4().hex}"
+    filename = attachment_path.name.replace('"', "")
+    file_bytes = attachment_path.read_bytes()
+    json_bytes = json.dumps(payload_json, ensure_ascii=False).encode("utf-8")
+
+    parts = [
+        (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="payload_json"\r\n'
+            f"Content-Type: application/json; charset=utf-8\r\n\r\n"
+        ).encode("utf-8")
+        + json_bytes
+        + b"\r\n",
+        (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="files[0]"; filename="{filename}"\r\n'
+            f"Content-Type: text/markdown; charset=utf-8\r\n\r\n"
+        ).encode("utf-8")
+        + file_bytes
+        + b"\r\n",
+        f"--{boundary}--\r\n".encode("utf-8"),
+    ]
+    body = b"".join(parts)
+    content_type = f"multipart/form-data; boundary={boundary}"
+    return body, content_type
+
+
 def send_discord_embed(
     embed: dict[str, Any],
     *,
     config: DiscordConfig | None = None,
+    attachment_path: Path | None = None,
     dry_run: bool = False,
     urlopen_fn: Any = None,
 ) -> dict[str, Any]:
-    """Post a sanitized embed payload to Discord REST API or Webhook with 429 retry handling."""
+    """Post a sanitized embed payload (optionally with a .md report attachment) to Discord."""
     cfg = config or resolve_discord_config()
     clean_embed = sanitize_embed(embed)
     payload = {"embeds": [clean_embed]}
+    has_attachment = attachment_path is not None and attachment_path.is_file()
 
     if dry_run:
-        return {"ok": True, "dry_run": True, "mode": cfg.mode, "source": cfg.source, "embed": clean_embed}
+        return {
+            "ok": True,
+            "dry_run": True,
+            "mode": cfg.mode,
+            "source": cfg.source,
+            "attachment": str(attachment_path) if has_attachment else None,
+            "embed": clean_embed,
+        }
 
     if cfg.mode == "none":
         return {"ok": False, "error": "Discord credentials not configured"}
 
+    if has_attachment and attachment_path is not None:
+        data, content_type = _build_multipart_payload(payload, attachment_path)
+    else:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        content_type = "application/json"
+
     if cfg.mode == "webhook":
         url = cfg.webhook_url
         headers = {
-            "Content-Type": "application/json",
+            "Content-Type": content_type,
             "User-Agent": "DiscordBot (routine-runner, 1.0)",
         }
     else:
         url = f"{DISCORD_API_BASE}/channels/{cfg.channel_id}/messages"
         headers = {
-            "Content-Type": "application/json",
+            "Content-Type": content_type,
             "Authorization": f"Bot {cfg.bot_token}",
             "User-Agent": "DiscordBot (routine-runner, 1.0)",
         }
 
-    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     opener = urlopen_fn or urllib.request.urlopen
 
     for attempt in range(3):
         req = urllib.request.Request(url, data=data, method="POST", headers=headers)
         try:
             with opener(req, timeout=15) as resp:
-                return {"ok": 200 <= resp.status < 300, "status": resp.status, "mode": cfg.mode, "source": cfg.source}
+                return {
+                    "ok": 200 <= resp.status < 300,
+                    "status": resp.status,
+                    "mode": cfg.mode,
+                    "source": cfg.source,
+                    "attachment": attachment_path.name if has_attachment and attachment_path else None,
+                }
         except urllib.error.HTTPError as exc:
             err_body = exc.read().decode("utf-8", errors="replace") if hasattr(exc, "read") else ""
             delay = _retry_delay_from_http_error(exc, err_body) if exc.code == 429 else 0.0
@@ -328,9 +380,15 @@ def build_pass_embed(run_record: dict[str, Any]) -> dict[str, Any]:
         )
 
     if findings:
-        f_lines = [f"• {str(item).strip()}" for item in findings[:6] if str(item).strip()]
+        f_lines = [f"• {format_finding_one_liner(item)}" for item in findings[:6] if str(item or "").strip()]
         if f_lines:
             fields.append({"name": "🔍 Key Findings", "value": "\n".join(f_lines), "inline": False})
+
+    proposals = run_record.get("feature_and_logic_proposals") or []
+    if proposals:
+        p_lines = [f"• {str(p).strip()}" for p in proposals[:3] if str(p).strip()]
+        if p_lines:
+            fields.append({"name": "💡 Product & Business-Logic Proposals", "value": "\n".join(p_lines), "inline": False})
 
     # Verified commits & changes
     change_lines: list[str] = []
@@ -361,7 +419,8 @@ def build_pass_embed(run_record: dict[str, Any]) -> dict[str, Any]:
     duration_s = float(run_record.get("duration_s", 0) or 0)
     model_name = _human_model_name(str(run_record.get("model") or ""))
     skip_note = f" | skipped {len(skipped)} unchanged" if skipped else ""
-    footer_text = f"Model: {model_name} • Duration: {duration_s:.1f}s • Tokens: {_fmt_tokens(total_tok)}{skip_note} • {date_str}"
+    report_note = f" | Report: {Path(str(run_record['report_path'])).name}" if run_record.get("report_path") else ""
+    footer_text = f"Model: {model_name} • Duration: {duration_s:.1f}s • Tokens: {_fmt_tokens(total_tok)}{skip_note}{report_note} • {date_str}"
 
     return sanitize_embed(
         {
@@ -422,8 +481,8 @@ def build_daily_rollup_embed(date_str: str, pass_records: list[dict[str, Any]]) 
             persona_line = f"**{p.get('name')}** (`{p.get('archetype')}`) — {p.get('tagline', '')}"
 
         for item in (rec.get("findings") or [])[:3]:
-            if str(item).strip():
-                finding_lines.append(f"• [{key}] {str(item).strip()}")
+            if str(item or "").strip():
+                finding_lines.append(f"• [{key}] {format_finding_one_liner(item)}")
 
         for repo_name, rc in (rec.get("repo_changes") or {}).items():
             for c in rc.get("commits") or []:

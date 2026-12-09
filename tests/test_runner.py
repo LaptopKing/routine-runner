@@ -19,22 +19,26 @@ class TestRunner(unittest.TestCase):
         text = (
             "Here is what I checked.\n"
             "```json\n"
-            '{"summary": "Fixed 404 test", "findings": ["F1"], "fixes": ["X1"], "persona_notes": ["P1"], "followups": []}\n'
+            '{"summary": "Fixed 404 test", "findings": [{"project": "getmynews", "severity": "high", "evidence": "F1"}], '
+            '"fixes": ["X1"], "feature_and_logic_proposals": ["Add instant mode"], "persona_notes": ["P1"], "followups": []}\n'
             "```\n"
         )
         parsed = runner.extract_summary_json(text)
         self.assertEqual(parsed["summary"], "Fixed 404 test")
-        self.assertEqual(parsed["findings"], ["F1"])
+        self.assertEqual(parsed["findings"][0]["project"], "getmynews")
         self.assertEqual(parsed["fixes"], ["X1"])
+        self.assertEqual(parsed["feature_and_logic_proposals"], ["Add instant mode"])
 
         fallback = runner.extract_summary_json("Plain text line one.\nLine two.")
         self.assertIn("Plain text line one.", fallback["summary"])
         self.assertEqual(fallback["findings"], [])
+        self.assertEqual(fallback["feature_and_logic_proposals"], [])
 
     def test_run_no_agy_dry_run_and_digest(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tpath = Path(tmp)
             runs_dir = tpath / "runs"
+            reports_dir = tpath / "reports"
             logs_dir = tpath / "logs"
             lock_path = tpath / "routine.lock"
             fp_path = tpath / "fingerprints.json"
@@ -54,6 +58,7 @@ class TestRunner(unittest.TestCase):
 
             with (
                 patch.object(runner, "RUNS_DIR", runs_dir),
+                patch.object(runner, "REPORTS_DIR", reports_dir),
                 patch.object(runner, "LOGS_DIR", logs_dir),
                 patch.object(runner, "LOCK_PATH", lock_path),
                 patch.object(runner, "FINGERPRINTS_PATH", fp_path),
@@ -69,16 +74,19 @@ class TestRunner(unittest.TestCase):
                 saved = json.loads(day_files[0].read_text(encoding="utf-8"))
                 self.assertEqual(saved["status"], "completed")
                 self.assertIsNotNone(saved["persona"])
+                self.assertTrue(Path(saved["report_path"]).is_file())
 
-                # Digest aggregates saved run cleanly
+                # Digest aggregates saved run cleanly and writes daily-builder-digest.md
                 date_str = day_files[0].parent.name
                 rc_dig = runner.main(["digest", "--date", date_str, "--dry-run"])
                 self.assertEqual(rc_dig, 0)
+                self.assertTrue((reports_dir / date_str / "daily-builder-digest.md").is_file())
 
     def test_run_script_anything_no_agy_dry_run(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tpath = Path(tmp)
             runs_dir = tpath / "runs"
+            reports_dir = tpath / "reports"
             logs_dir = tpath / "logs"
             lock_path = tpath / "routine.lock"
             fp_path = tpath / "fingerprints.json"
@@ -97,6 +105,7 @@ class TestRunner(unittest.TestCase):
 
             with (
                 patch.object(runner, "RUNS_DIR", runs_dir),
+                patch.object(runner, "REPORTS_DIR", reports_dir),
                 patch.object(runner, "LOGS_DIR", logs_dir),
                 patch.object(runner, "LOCK_PATH", lock_path),
                 patch.object(runner, "FINGERPRINTS_PATH", fp_path),
@@ -112,6 +121,7 @@ class TestRunner(unittest.TestCase):
                 saved = json.loads(day_files[0].read_text(encoding="utf-8"))
                 self.assertEqual(saved["status"], "completed")
                 self.assertIn("sa_metrics", saved)
+                self.assertTrue(Path(saved["report_path"]).is_file())
 
 
 if __name__ == "__main__":

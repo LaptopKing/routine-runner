@@ -696,6 +696,13 @@ def format_persona_brief(persona: dict[str, Any], recent_history: list[dict[str,
         "- **UX Attacks:** " + " | ".join(persona["ux_attacks"]),
         "- **DX Attacks:** " + " | ".join(persona["dx_attacks"]),
         "",
+        "### Builder Review Audit Rubric",
+        "- **1. Cold-Stranger & Default Leaks:** Check fresh incognito state (`/channels`, settings, `.env`/storage) for prefilled webhooks, chat IDs, tokens, or auto-enabled toggles.",
+        "- **2. Real TTFC Latency & Stuck States:** Measure time-to-first-content from homepage CTAs; catch >5s spinners, empty screens without curated fallback, and missing skeletons.",
+        "- **3. Core Promise & Output Quality:** Inspect actual generated output (e.g., real article summaries vs cut-off headlines, duplicate stories across groups, off-topic items).",
+        "- **4. Business Logic & Edge Cases:** Stress-test real data flows (dedup similarity, schedule matching, CLI flags, schema/type validation, token/precision telemetry).",
+        "- **5. Claims vs Reality Alignment:** Compare README/landing/Reddit copy promises against actual UI/API capabilities and flag misleading wording or missing options.",
+        "",
         "### Per-Project Surface Missions",
     ]
     for proj, mission in persona["project_missions"].items():
