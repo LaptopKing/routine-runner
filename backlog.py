@@ -19,6 +19,12 @@ _VIEWPORT_NOISE_RE = re.compile(r"\s*\((?:desktop|mobile)\)\s*", re.IGNORECASE)
 _URL_QUERY_RE = re.compile(r"(https?://[^\s?]+)\?[^\s]+")
 
 
+def _is_transient_quota_error(err: str) -> bool:
+    """Return True when an error string represents a transient API quota/rate-limit failure."""
+    low = (err or "").lower()
+    return any(tok in low for tok in ("resource_exhausted", "quota reached", "code 429", "rate limit", "rate_limit"))
+
+
 def _utc_now_iso() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
 
@@ -256,21 +262,22 @@ def ingest_run_record(
 
     if run_record.get("status") == "failed" or run_record.get("error"):
         err = str(run_record.get("error") or "pass failed without error message").strip()
-        a, u, c = _upsert_item(
-            by_id,
-            project="routine-runner",
-            kind="self_heal",
-            severity="high",
-            title=f"Pass `{pass_key}` failed: {err[:120]}",
-            evidence=err,
-            proposed_fix="Inspect routine-runner logs/tests and fix the root cause.",
-            source_pass=pass_key,
-            now_iso=ts,
-        )
-        added += a
-        updated += u
-        closed += c
-    elif run_record.get("status") in ("completed", "skipped_delta") and not run_record.get("error"):
+        if not _is_transient_quota_error(err):
+            a, u, c = _upsert_item(
+                by_id,
+                project="routine-runner",
+                kind="self_heal",
+                severity="high",
+                title=f"Pass `{pass_key}` failed: {err[:120]}",
+                evidence=err,
+                proposed_fix="Inspect routine-runner logs/tests and fix the root cause.",
+                source_pass=pass_key,
+                now_iso=ts,
+            )
+            added += a
+            updated += u
+            closed += c
+    elif run_record.get("status") in ("completed", "skipped_delta", "partial") and not run_record.get("error"):
         for item in by_id.values():
             if (
                 item.get("kind") == "self_heal"
@@ -375,6 +382,7 @@ def prune_backlog(
     *,
     excluded_projects: set[str] | None = None,
     runs_dir: Path | None = None,
+    active_passes: set[str] | None = None,
 ) -> dict[str, int]:
     """Remove excluded projects, collapse normalized probe duplicates, and close stale self-heal items."""
     excl = excluded_projects if excluded_projects is not None else set(get_discovery_exclude())
@@ -390,7 +398,7 @@ def prune_backlog(
                     rec = json.loads(f.read_text(encoding="utf-8"))
                 except (OSError, json.JSONDecodeError):
                     continue
-                if isinstance(rec, dict) and rec.get("status") in ("completed", "skipped_delta") and not rec.get("error"):
+                if isinstance(rec, dict) and rec.get("status") in ("completed", "skipped_delta", "partial") and not rec.get("error"):
                     passing_passes.add(str(rec.get("pass_key") or ""))
 
     deduped: dict[str, dict[str, Any]] = {}
@@ -406,9 +414,11 @@ def prune_backlog(
         new_id = make_item_id(proj, kind, title)
         it["id"] = new_id
         it["title"] = title[:220]
-        if kind == "self_heal" and it.get("status") == "open" and it.get("source_pass") in passing_passes:
-            it["status"] = "done"
-            closed += 1
+        src_pass = str(it.get("source_pass") or "")
+        if kind == "self_heal" and it.get("status") == "open":
+            if src_pass in passing_passes or (active_passes is not None and src_pass and src_pass not in active_passes):
+                it["status"] = "done"
+                closed += 1
         if new_id in deduped:
             removed += 1
             continue

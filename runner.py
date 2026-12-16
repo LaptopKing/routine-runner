@@ -534,10 +534,12 @@ def invoke_agy(
 
         resp_text = str(envelope.get("response") or "")
         status_str = str(envelope.get("status") or "")
+        envelope_err = str(envelope.get("error") or "").strip()
         ok = proc.returncode == 0 and status_str in ("", "SUCCESS")
+        err_detail = f": {envelope_err[:240]}" if envelope_err else ""
         last_result = {
             "ok": ok,
-            "error": "" if ok else f"agy status={status_str or proc.returncode}",
+            "error": "" if ok else f"agy status={status_str or proc.returncode}{err_detail}",
             "conversation_id": envelope.get("conversation_id", ""),
             "duration_s": float(envelope.get("duration_seconds") or elapsed),
             "num_turns": envelope.get("num_turns", 0),

@@ -111,6 +111,38 @@ class TestBacklog(unittest.TestCase):
             self.assertEqual(len(batch), 2)
             self.assertTrue(any(it["kind"] == "feature" for it in batch))
 
+    def test_quota_error_skipped_and_partial_or_retired_self_heal_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bpath = Path(tmp) / "backlog.json"
+            quota_rec = {
+                "pass_key": "persona-e2e",
+                "status": "failed",
+                "error": "agy status=ERROR: RESOURCE_EXHAUSTED (code 429): Individual quota reached.",
+            }
+            res_q = backlog.ingest_run_record(bpath, quota_rec)
+            self.assertEqual(res_q["added"], 0)
+
+            backlog.record_self_heal_item(
+                bpath,
+                title="Pass `persona-e2e` failed: agy status=ERROR",
+                evidence="agy status=ERROR",
+                source_pass="persona-e2e",
+            )
+            backlog.record_self_heal_item(
+                bpath,
+                title="Pass `script-anything` failed: agy status=ERROR",
+                evidence="agy status=ERROR",
+                source_pass="script-anything",
+            )
+            res_partial = backlog.ingest_run_record(
+                bpath,
+                {"pass_key": "persona-e2e", "status": "partial", "error": ""},
+            )
+            self.assertEqual(res_partial["closed"], 1)
+
+            pruned = backlog.prune_backlog(bpath, active_passes={"persona-e2e", "audit"})
+            self.assertEqual(pruned["closed"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

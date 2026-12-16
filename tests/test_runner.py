@@ -228,6 +228,27 @@ class TestRunner(unittest.TestCase):
             cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
             self.assertIn("alpha-app", cfg["projects"])
 
+    def test_run_agy_preserves_envelope_error_detail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "agy.log"
+            fake_proc = runner.subprocess.CompletedProcess(
+                args=["agy"],
+                returncode=3,
+                stdout=json.dumps({
+                    "status": "ERROR",
+                    "error": "Individual quota reached. Resets in 6h.",
+                    "duration_seconds": 0.4,
+                }),
+                stderr="",
+            )
+            with (
+                patch.object(runner.subprocess, "run", return_value=fake_proc),
+                patch.object(runner, "AGY_FALLBACK_MODELS", ()),
+            ):
+                res = runner.run_agy("hello", [], 60, log_path)
+            self.assertFalse(res["ok"])
+            self.assertIn("agy status=ERROR: Individual quota reached", res["error"])
+
 
 if __name__ == "__main__":
     unittest.main()
