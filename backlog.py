@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from config import get_configured_projects, get_discovery_exclude
+from config import PASS_SPECS, get_configured_projects, get_discovery_exclude
 from reports import normalize_finding
 
 KIND_PRIORITY = {"self_heal": 0, "feature": 1, "finding": 1, "followup": 2, "proposal": 2}
@@ -386,6 +386,7 @@ def prune_backlog(
 ) -> dict[str, int]:
     """Remove excluded projects, collapse normalized probe duplicates, and close stale self-heal items."""
     excl = excluded_projects if excluded_projects is not None else set(get_discovery_exclude())
+    active = active_passes if active_passes is not None else set(PASS_SPECS.keys())
     data = load_backlog(backlog_path)
     items = [it for it in data.get("items", []) if isinstance(it, dict)]
 
@@ -416,7 +417,7 @@ def prune_backlog(
         it["title"] = title[:220]
         src_pass = str(it.get("source_pass") or "")
         if kind == "self_heal" and it.get("status") == "open":
-            if src_pass in passing_passes or (active_passes is not None and src_pass and src_pass not in active_passes):
+            if src_pass in passing_passes or (src_pass and src_pass not in active):
                 it["status"] = "done"
                 closed += 1
         if new_id in deduped:

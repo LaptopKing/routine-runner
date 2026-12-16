@@ -1526,7 +1526,7 @@ def cmd_test_discord(args: argparse.Namespace) -> int:
 def cmd_backlog(args: argparse.Namespace) -> int:
     ensure_runtime_dirs()
     if getattr(args, "prune", False):
-        pruned = prune_backlog(BACKLOG_PATH, runs_dir=RUNS_DIR)
+        pruned = prune_backlog(BACKLOG_PATH, runs_dir=RUNS_DIR, active_passes=set(PASS_SPECS.keys()))
         print(json.dumps({"pruned": pruned, "summary": summarize_backlog(BACKLOG_PATH)}, indent=2, ensure_ascii=False))
         return 0
     if args.seed:

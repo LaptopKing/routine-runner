@@ -245,7 +245,7 @@ class TestRunner(unittest.TestCase):
                 patch.object(runner.subprocess, "run", return_value=fake_proc),
                 patch.object(runner, "AGY_FALLBACK_MODELS", ()),
             ):
-                res = runner.run_agy("hello", [], 60, log_path)
+                res = runner.invoke_agy(prompt="hello", active_paths=[], timeout_s=60, log_path=log_path)
             self.assertFalse(res["ok"])
             self.assertIn("agy status=ERROR: Individual quota reached", res["error"])
 

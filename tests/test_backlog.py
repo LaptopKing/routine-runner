@@ -143,6 +143,16 @@ class TestBacklog(unittest.TestCase):
             pruned = backlog.prune_backlog(bpath, active_passes={"persona-e2e", "audit"})
             self.assertEqual(pruned["closed"], 1)
 
+            # Default active_passes (from PASS_SPECS) also closes retired passes
+            backlog.record_self_heal_item(
+                bpath,
+                title="Pass `script-anything` failed: Before benchmark failed",
+                evidence="No such file or directory",
+                source_pass="script-anything",
+            )
+            pruned_default = backlog.prune_backlog(bpath)
+            self.assertEqual(pruned_default["closed"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
