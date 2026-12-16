@@ -1,0 +1,14 @@
+[Unit]
+Description=Routine Runner Continuous Event-Driven Autonomy Daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=__REPO_DIR__
+ExecStart=/usr/bin/env python3 __REPO_DIR__/runner.py daemon --poll-seconds 300 --cooldown-minutes 30
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=default.target

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
-from config import PASS_SPECS, PRIORITY_PROJECTS
+from config import PASS_SPECS
+
+_PREFIX_REPO_RE = re.compile(r"^(?:\[([a-zA-Z0-9_.-]+)\]|([a-zA-Z0-9_.-]+):)\s*(.+)$")
 
 SEVERITY_ORDER = {"critical": 0, "high": 1, "med": 2, "medium": 2, "low": 3, "info": 4}
 
@@ -29,10 +32,9 @@ def normalize_finding(item: Any) -> dict[str, str]:
     text = str(item or "").strip()
     sev = "high" if any(tag in text.upper() for tag in ("COLD-LEAK", "FAILED", "REGRESS")) else "med"
     proj = "general"
-    for name in PRIORITY_PROJECTS:
-        if text.lower().startswith(f"[{name}]") or text.lower().startswith(f"{name} "):
-            proj = name
-            break
+    m = _PREFIX_REPO_RE.match(text)
+    if m:
+        proj = (m.group(1) or m.group(2) or "general").strip()
     return {
         "project": proj,
         "area": "probe",
@@ -131,7 +133,8 @@ def render_pass_report_md(run_record: dict[str, Any]) -> str:
                 f"| `{repo_name}` | `{a_st.get('branch') or 'DETACHED'}` | `{b_dirty}` -> `{a_dirty}` | `{b_ab}` -> `{a_ab}` | {outcome} |"
             )
     if not (isinstance(git_sync, dict) and git_sync.get("before")):
-      for name in PRIORITY_PROJECTS:
+      ordered_names = list(dict.fromkeys([*skipped.keys(), *probes.keys(), *scans.keys()]))
+      for name in ordered_names:
         if name in skipped:
             lines.append(f"- **{name}**: skipped ({skipped[name]})")
         elif name in probes:
@@ -167,21 +170,6 @@ def render_pass_report_md(run_record: dict[str, Any]) -> str:
                     f"  - Legal hits: high=`{sc.get('high_count', 0)}` med=`{sc.get('med_count', 0)}`, "
                     f"dep_risks=`{sc.get('dep_risks_count', 0)}`"
                 )
-
-    sa_metrics = run_record.get("sa_metrics")
-    if isinstance(sa_metrics, dict) and sa_metrics.get("before"):
-        b_det = sa_metrics.get("before") or {}
-        a_det = sa_metrics.get("after") or b_det
-        lines.extend([
-            "",
-            "## ScriptAnything Token / Time / Precision Scoreboard",
-            "",
-            "| Metric | Before | After |",
-            "| --- | ---: | ---: |",
-            f"| Context Tokens Saved | `{(b_det.get('tokens') or {}).get('context_token_savings_pct', 0)}%` | `{(a_det.get('tokens') or {}).get('context_token_savings_pct', 0)}%` |",
-            f"| Batch Speedup (4-step) | `{(b_det.get('time') or {}).get('batch_speedup_x', 0)}x` | `{(a_det.get('time') or {}).get('batch_speedup_x', 0)}x` |",
-            f"| Precision / Recall / F1 | `{(b_det.get('precision') or {}).get('f1_pct', 0)}%` | `{(a_det.get('precision') or {}).get('f1_pct', 0)}%` |",
-        ])
 
     # Detailed Builder Findings
     findings = _sorted_findings(run_record.get("findings") or [])
@@ -232,6 +220,54 @@ def render_pass_report_md(run_record: dict[str, Any]) -> str:
         for fu in followups:
             lines.append(f"- {fu}")
 
+    shipped_features = run_record.get("shipped_features") or []
+    usefulness_scores = run_record.get("usefulness_scores") or {}
+    if shipped_features or usefulness_scores:
+        lines.extend(["", "## Shipped Features & Usefulness Gains", ""])
+        for feat in shipped_features:
+            if isinstance(feat, dict):
+                lines.append(
+                    f"- **{feat.get('project', 'general')}**: {feat.get('title', '')} "
+                    f"(Use: `{feat.get('how_to_use', '')}` | Verified: `{feat.get('verification', '')}`)"
+                )
+        if isinstance(usefulness_scores, dict) and usefulness_scores:
+            lines.append("")
+            for proj, sc in usefulness_scores.items():
+                if isinstance(sc, dict):
+                    des = sc.get("desirability_score")
+                    des_str = f" | desirability: **{des}/100**" if des is not None else ""
+                    fi_gap = f" | First-impression gap: {sc.get('first_impression_gap')}" if sc.get("first_impression_gap") else ""
+                    lines.append(
+                        f"- `{proj}` usefulness score: **{sc.get('score', '?')}/100**{des_str} — Gap: {sc.get('biggest_gap', '')}{fi_gap}"
+                    )
+
+    auto_push = run_record.get("auto_push") or {}
+    if auto_push:
+        lines.extend(["", "## Auto-Push Results", ""])
+        for repo, res in auto_push.items():
+            if res.get("pushed"):
+                lines.append(f"- `{repo}`: pushed `{res.get('branch')}` (+{res.get('ahead', 0)})")
+            else:
+                reason = res.get("error") or res.get("reason") or ("dry-run" if res.get("dry_run") else "skipped")
+                lines.append(f"- `{repo}`: not pushed ({reason})")
+
+    restarts = run_record.get("service_restarts") or []
+    if restarts:
+        lines.extend(["", "## Service Restarts & Health Checks", ""])
+        for r in restarts:
+            mark = "OK" if r.get("ok") else "FAIL"
+            detail = r.get("error") or ("restarted" if r.get("restarted") else r.get("action", "checked"))
+            lines.append(f"- [{mark}] `{r.get('unit')}` (`{r.get('repo')}`): {detail}")
+
+    backlog_outcomes = run_record.get("backlog_outcomes")
+    if isinstance(backlog_outcomes, dict) and backlog_outcomes:
+        lines.extend([
+            "",
+            "## Autonomous Backlog Outcomes",
+            "",
+            f"- Done: `{backlog_outcomes.get('done', 0)}` | Open: `{backlog_outcomes.get('open', 0)}` | Blocked: `{backlog_outcomes.get('blocked', 0)}`",
+        ])
+
     if run_record.get("error"):
         lines.extend(["", "## Errors", "", f"```text\n{run_record['error']}\n```"])
 
@@ -239,21 +275,20 @@ def render_pass_report_md(run_record: dict[str, Any]) -> str:
 
 
 def render_daily_digest_md(date_str: str, pass_records: list[dict[str, Any]]) -> str:
-    """Render the consolidated daily Builder Review Markdown digest across all 6 passes."""
+    """Render the consolidated daily Builder Review Markdown digest across all 5 passes."""
     by_key = {str(r.get("pass_key")): r for r in pass_records}
     expected_order = [
         ("audit", "Pass 1 (02:00 Security & Maintenance)"),
         ("perf", "Pass 2 (06:00 Performance & Resource)"),
         ("legal", "Pass 3 (10:00 Legal & Compliance)"),
         ("persona-e2e", "Pass 4 (14:00 Real-World E2E & Daily Persona Attack)"),
-        ("script-anything", "Pass 5 (16:00 ScriptAnything Measure -> Improve -> Re-measure)"),
-        ("git-sync", "Pass 6 (17:30 Git Sync & Publish)"),
+        ("git-sync", "Pass 5 (17:30 Git Sync & Publish)"),
     ]
 
     lines = [
         f"# Daily Builder Review Digest — {date_str}",
         "",
-        "Consolidated engineering, security, latency, legal, UX, and business-logic report across all 7 priority projects.",
+        "Consolidated engineering, security, latency, legal, UX, and business-logic report across all active repositories.",
         "",
         "## Pass Execution",
         "",

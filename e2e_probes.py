@@ -8,14 +8,14 @@ import shutil
 import signal
 import socket
 import subprocess
-import tempfile
+import sys
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
 
-from config import PRIORITY_PROJECTS, SCANNERS, SCRIPTS_DIR, get_git_sync_projects
+from config import SCRIPTS_DIR, ProjectSpec, get_active_projects, get_git_sync_projects, get_scanners
 
 
 def find_free_port() -> int:
@@ -122,17 +122,6 @@ def wait_http_ready(url: str, timeout: float = 45.0, proc: subprocess.Popen[Any]
     return False
 
 
-def _http_get_json(url: str, timeout: float = 5.0) -> tuple[int, Any]:
-    try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-            return resp.status, json.loads(raw)
-    except urllib.error.HTTPError as exc:
-        return exc.code, exc.read().decode("utf-8", errors="replace")
-    except Exception as exc:
-        return 0, str(exc)
-
-
 def _check_result(name: str, ok: bool, detail: str = "") -> dict[str, Any]:
     return {"name": name, "passed": bool(ok), "detail": detail[:240]}
 
@@ -163,660 +152,126 @@ def _collect_browser_notes(project_label: str, checks_list: list[dict[str, Any]]
             notes.append(f"{label} has {dom['missingAlt']} img(s) missing alt")
         if dom.get("mainCount", 1) == 0:
             notes.append(f"{label} missing <main> landmark")
-        cq = chk.get("contentQuality") or {}
-        for de in (cq.get("deadEnds") or [])[:2]:
-            notes.append(f"{label} dead-end copy: {de}")
-        for rg in (cq.get("repeatedGroups") or [])[:2]:
-            notes.append(f"{label} repeated group title: {rg}")
-        for ds in (cq.get("duplicateStories") or [])[:2]:
-            notes.append(f"{label} duplicate story title: {ds}")
 
 
-def probe_getmynews(screenshots_dir: Path, persona_mode: str = "default") -> dict[str, Any]:
-    """Run GetMyNews typecheck, unit tests, ephemeral Next.js server, Playwright E2E, and persona web audit."""
-    root = PRIORITY_PROJECTS["getmynews"].path
-    checks: list[dict[str, Any]] = []
-    notes: list[str] = []
-    screenshots: list[str] = []
-
-    tc = run_cmd(["bun", "run", "typecheck"], cwd=root, timeout=120)
-    checks.append(_check_result("typecheck", tc["returncode"] == 0, tc["stderr"] or tc["stdout"][-200:]))
-
-    ut = run_cmd(["bun", "run", "test"], cwd=root, timeout=180, env={"NODE_ENV": "test"})
-    ut_tail = "\n".join((ut["stdout"] + "\n" + ut["stderr"]).strip().splitlines()[-8:])
-    checks.append(_check_result("unit-tests", ut["returncode"] == 0, ut_tail))
-    if ut["returncode"] != 0:
-        notes.append(f"bun unit tests failed: {ut_tail.splitlines()[-1] if ut_tail else 'non-zero exit'}")
+def _run_web_probe(
+    name: str,
+    repo_path: Path,
+    web_probe: dict[str, Any],
+    screenshots_dir: Path,
+    persona_mode: str,
+    checks: list[dict[str, Any]],
+    notes: list[str],
+    screenshots: list[str],
+) -> None:
+    """Boot an ephemeral web server using configured dev_cmd and run Playwright browser probe."""
+    raw_cmd = web_probe.get("dev_cmd")
+    if not isinstance(raw_cmd, list) or not raw_cmd:
+        return
 
     port = find_free_port()
-    base_url = f"http://localhost:{port}"
+    base_url = f"http://127.0.0.1:{port}"
+    cmd = [str(part).replace("{port}", str(port)) for part in raw_cmd]
+    ready_path = str(web_probe.get("ready_path") or "/")
+    routes = web_probe.get("routes") or ["/"]
+    routes_str = ",".join(str(r) for r in routes) if isinstance(routes, list) else str(routes)
+    api_endpoints = web_probe.get("api_endpoints") or []
+    api_str = ",".join(str(e) for e in api_endpoints) if isinstance(api_endpoints, list) else str(api_endpoints)
+
     server_proc: subprocess.Popen[str] | None = None
     try:
         server_proc = subprocess.Popen(
-            ["bunx", "next", "dev", "-H", "127.0.0.1", "-p", str(port)],
-            cwd=str(root),
+            cmd,
+            cwd=str(repo_path),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
             start_new_session=True,
         )
-        ready = wait_http_ready(f"{base_url}/", timeout=50.0, proc=server_proc)
-        checks.append(_check_result("next-dev-boot", ready, f"port={port}"))
-        if ready:
-            pw_env = {"TEST_BASE_URL": base_url, "CI": "1"}
-            pw = run_cmd(
-                [
-                    str(root / "node_modules" / ".bin" / "playwright"),
-                    "test",
-                    "tests/e2e/canonical-briefing.spec.ts",
-                    "tests/e2e/sources-rss-flow.spec.ts",
-                    "--project=desktop",
-                    "--project=mobile",
-                    "--reporter=json",
-                ],
-                cwd=root,
-                timeout=180,
-                env=pw_env,
-            )
-            pw_detail = ""
-            try:
-                pw_json = json.loads(pw["stdout"])
-                stats = pw_json.get("stats", {})
-                pw_detail = f"expected={stats.get('expected', 0)} unexpected={stats.get('unexpected', 0)} skipped={stats.get('skipped', 0)}"
-            except Exception:
-                pw_detail = (pw["stderr"] or pw["stdout"])[-200:]
-            checks.append(_check_result("playwright-e2e", pw["returncode"] == 0, pw_detail))
+        ready = wait_http_ready(f"{base_url}{ready_path}", timeout=45.0, proc=server_proc)
+        checks.append(_check_result("web-server-boot", ready, f"port={port}"))
+        if not ready:
+            checks.append(_check_result("persona-browser-probe", False, "skipped: server failed to boot"))
+            return
 
-            probe_res = run_cmd(
-                [
-                    "node",
-                    str(SCRIPTS_DIR / "persona_web_probe.mjs"),
-                    "--base-url",
-                    base_url,
-                    "--routes",
-                    "/,/today,/workbench,/channels,/not-found",
-                    "--out-dir",
-                    str(screenshots_dir),
-                    "--persona-mode",
-                    persona_mode,
-                    "--prefix",
-                    "getmynews",
-                ],
-                cwd=root,
-                timeout=150,
+        py_probe = SCRIPTS_DIR / "persona_web_probe.py"
+        probe_cmd = [
+            sys.executable,
+            str(py_probe),
+            "--base-url",
+            base_url,
+            "--routes",
+            routes_str,
+            "--out-dir",
+            str(screenshots_dir),
+            "--prefix",
+            name,
+            "--persona-mode",
+            persona_mode,
+        ]
+        if api_str:
+            probe_cmd.extend(["--api-endpoints", api_str])
+
+        probe_res = run_cmd(probe_cmd, cwd=repo_path, timeout=120)
+        probe_ok = probe_res["returncode"] == 0
+        probe_detail = probe_res["stderr"] or ""
+        try:
+            parsed = json.loads(probe_res["stdout"])
+            s = parsed.get("summary", {})
+            probe_detail = (
+                f"{s.get('passed', 0)}/{s.get('totalChecks', 0)} ok, "
+                f"overflow={s.get('overflows', 0)}, a11yWarn={s.get('a11yWarnings', 0)}"
             )
-            probe_ok = probe_res["returncode"] == 0
-            probe_detail = probe_res["stderr"] or ""
-            cold_stranger: dict[str, Any] = {}
-            try:
-                parsed = json.loads(probe_res["stdout"])
-                s = parsed.get("summary", {})
-                probe_detail = (
-                    f"{s.get('passed', 0)}/{s.get('totalChecks', 0)} ok, "
-                    f"consoleErr={s.get('consoleErrors', 0)}, pageErr={s.get('pageErrors', 0)}, "
-                    f"overflow={s.get('overflows', 0)}, a11yWarn={s.get('a11yWarnings', 0)}"
-                )
-                _collect_browser_notes("getmynews", parsed.get("checks", []), notes, screenshots)
-                cold_stranger = parsed.get("coldStranger") or {}
-                if isinstance(cold_stranger, dict) and cold_stranger:
-                    for shot in cold_stranger.get("screenshots") or []:
-                        if shot and Path(shot).is_file():
-                            screenshots.append(shot)
-                    leaks = cold_stranger.get("defaultLeaks") or []
-                    checks.append(
-                        _check_result(
-                            "cold-stranger-default-leak",
-                            len(leaks) == 0,
-                            "; ".join(leaks[:3]) if leaks else "no leaked defaults",
-                        )
-                    )
-                    for leak in leaks[:3]:
-                        notes.append(f"getmynews COLD-LEAK: {leak}")
-                    ttfc_ms = int(cold_stranger.get("ttfcMs") or 0)
-                    stuck = bool(cold_stranger.get("stuckSpinner"))
-                    checks.append(
-                        _check_result(
-                            "cold-stranger-latency-ux",
-                            not stuck and ttfc_ms <= 5000,
-                            f"ttfcMs={ttfc_ms} stuckSpinner={stuck}",
-                        )
-                    )
-                    if stuck:
-                        notes.append(f"getmynews cold Start Reading stuck on loading spinner after {ttfc_ms}ms")
-                    elif ttfc_ms > 3000:
-                        notes.append(f"getmynews cold Start Reading slow TTFC ({ttfc_ms}ms)")
-                    for cq in (cold_stranger.get("contentQualityIssues") or [])[:3]:
-                        notes.append(f"getmynews cold content: {cq}")
-            except json.JSONDecodeError:
-                probe_ok = False
-            checks.append(_check_result("persona-browser-probe", probe_ok, probe_detail))
-        else:
-            checks.append(_check_result("playwright-e2e", False, "skipped: next dev failed to boot"))
-            checks.append(_check_result("persona-browser-probe", False, "skipped: next dev failed to boot"))
-            cold_stranger = {}
+            _collect_browser_notes(name, parsed.get("uiChecks", []), notes, screenshots)
+        except json.JSONDecodeError:
+            probe_ok = False
+        checks.append(_check_result("persona-browser-probe", probe_ok, probe_detail))
     finally:
         stop_process_group(server_proc)
 
-    passed_count = sum(1 for c in checks if c["passed"])
+
+def probe_generic_repo(
+    name: str,
+    repo_path: Path,
+    *,
+    spec: ProjectSpec | None = None,
+    screenshots_dir: Path | None = None,
+    persona_mode: str = "default",
+) -> dict[str, Any]:
+    """Generic E2E/health probe for configured and auto-discovered repositories."""
+    checks: list[dict[str, Any]] = []
+    notes: list[str] = []
+    screenshots: list[str] = []
+    if not repo_path.is_dir():
+        return {
+            "project": name,
+            "ok": False,
+            "passed": 0,
+            "total": 1,
+            "checks": [_check_result("repo-exists", False, f"missing dir: {repo_path}")],
+            "notes": [f"[{name}] directory missing: {repo_path}"],
+            "screenshots": [],
+        }
+
+    checks.append(_check_result("repo-exists", True, str(repo_path)))
+    qt = run_quick_repo_tests(name, repo_path, spec=spec)
+    checks.append(_check_result("quick-tests", bool(qt.get("ok")), str(qt.get("detail") or "")))
+    if not qt.get("ok"):
+        notes.append(f"[{name}] quick tests failed: {qt.get('detail', '')}")
+
+    if spec and spec.web_probe and screenshots_dir is not None:
+        _run_web_probe(name, repo_path, spec.web_probe, screenshots_dir, persona_mode, checks, notes, screenshots)
+
+    passed = sum(1 for c in checks if c["passed"])
     return {
-        "project": "getmynews",
-        "ok": passed_count == len(checks),
-        "passed": passed_count,
+        "project": name,
+        "ok": passed == len(checks),
+        "passed": passed,
         "total": len(checks),
         "checks": checks,
         "notes": notes[:10],
         "screenshots": screenshots,
-        "cold_stranger": cold_stranger,
     }
-
-
-def probe_cephalo(screenshots_dir: Path, persona_mode: str = "default") -> dict[str, Any]:
-    """Run Cephalo safe pytest suite, real CLI DX checks, Rust daemon health check, and DeepWiki UI probe."""
-    root = PRIORITY_PROJECTS["cephalo"].path
-    py = str(root / ".venv" / "bin" / "python")
-    pytest_bin = str(root / ".venv" / "bin" / "pytest")
-    checks: list[dict[str, Any]] = []
-    notes: list[str] = []
-    screenshots: list[str] = []
-
-    pt = run_cmd(
-        [
-            pytest_bin,
-            "-q",
-            "tests/test_mcp_server.py",
-            "tests/test_token_efficiency.py",
-            "tests/test_memory_cleaner.py",
-            "tests/test_multilingual_quarantine.py",
-            "tests/test_preference_reconciler.py",
-            "tests/test_script_anything.py",
-            "tests/test_installer_updater_releases.py",
-            "tests/test_migration.py",
-            "tests/test_tsetlin_gatekeeper.py",
-            "tests/test_memos_improvements.py",
-        ],
-        cwd=root,
-        timeout=180,
-    )
-    pt_tail = (pt["stdout"] or pt["stderr"]).strip().splitlines()
-    checks.append(_check_result("pytest-core", pt["returncode"] == 0, pt_tail[-1] if pt_tail else ""))
-
-    help_res = run_cmd([py, "-m", "cephalo.cli", "--help"], cwd=root, timeout=30)
-    checks.append(_check_result("cli-help", help_res["returncode"] == 0 and "usage:" in help_res["stdout"].lower()))
-
-    search_res = run_cmd([py, "-m", "cephalo.cli", "search", "quadrel", "--json"], cwd=root, timeout=45)
-    search_json_ok = False
-    if search_res["returncode"] == 0:
-        try:
-            payload = json.loads(search_res["stdout"])
-            search_json_ok = isinstance(payload, dict) and "results" in payload
-        except json.JSONDecodeError:
-            search_json_ok = False
-    checks.append(_check_result("cli-search-json", search_json_ok, "strict stdout JSON" if search_json_ok else search_res["stderr"][:140]))
-
-    bad_res = run_cmd([py, "-m", "cephalo.cli", "__nonexistent_subcommand__"], cwd=root, timeout=20)
-    bad_clean = bad_res["returncode"] != 0 and "Traceback (most recent call last)" not in bad_res["stderr"]
-    checks.append(_check_result("cli-invalid-cmd-dx", bad_clean, f"rc={bad_res['returncode']}"))
-
-    h_code, h_body = _http_get_json("http://127.0.0.1:7434/health", timeout=4.0)
-    daemon_ok = h_code == 200 and isinstance(h_body, dict)
-    checks.append(_check_result("rust-daemon-health", daemon_ok, f"http={h_code}"))
-
-    port = find_free_port()
-    wiki_proc: subprocess.Popen[str] | None = None
-    try:
-        wiki_proc = subprocess.Popen(
-            [py, "-m", "cephalo.cli", "wiki", "serve", "--no-open", "--port", str(port)],
-            cwd=str(root),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            start_new_session=True,
-        )
-        base_url = f"http://127.0.0.1:{port}"
-        ready = wait_http_ready(f"{base_url}/", timeout=20.0, proc=wiki_proc)
-        checks.append(_check_result("wiki-serve-boot", ready, f"port={port}"))
-        if ready:
-            wp = run_cmd(
-                [
-                    py,
-                    str(SCRIPTS_DIR / "persona_web_probe.py"),
-                    "--base-url",
-                    base_url,
-                    "--out-dir",
-                    str(screenshots_dir),
-                    "--prefix",
-                    "cephalo_wiki",
-                    "--persona-mode",
-                    persona_mode,
-                    "--cephalo-api-test",
-                ],
-                cwd=root,
-                timeout=60,
-            )
-            wp_ok = wp["returncode"] == 0
-            wp_detail = wp["stderr"] or ""
-            try:
-                parsed = json.loads(wp["stdout"])
-                s = parsed.get("summary", {})
-                wp_detail = (
-                    f"{s.get('passed', 0)}/{s.get('totalChecks', 0)} ok, "
-                    f"overflow={s.get('overflows', 0)}, a11yWarn={s.get('a11yWarnings', 0)}"
-                )
-                _collect_browser_notes("cephalo wiki", parsed.get("uiChecks", []), notes, screenshots)
-                for leak in (parsed.get("defaultLeaks") or [])[:2]:
-                    notes.append(f"cephalo wiki default-leak: {leak}")
-                for cq in (parsed.get("contentQualityIssues") or [])[:2]:
-                    notes.append(f"cephalo wiki quality: {cq}")
-            except json.JSONDecodeError:
-                wp_ok = False
-            checks.append(_check_result("wiki-browser-api-probe", wp_ok, wp_detail))
-        else:
-            checks.append(_check_result("wiki-browser-api-probe", False, "skipped: wiki server failed to boot"))
-    finally:
-        stop_process_group(wiki_proc)
-
-    passed_count = sum(1 for c in checks if c["passed"])
-    return {
-        "project": "cephalo",
-        "ok": passed_count == len(checks),
-        "passed": passed_count,
-        "total": len(checks),
-        "checks": checks,
-        "notes": notes[:8],
-        "screenshots": screenshots,
-    }
-
-
-def probe_quadrel(screenshots_dir: Path, persona_mode: str = "default") -> dict[str, Any]:
-    """Run Quadrel unittest suite, CLI DX checks, and ephemeral landing UI + API probe."""
-    root = PRIORITY_PROJECTS["quadrel"].path
-    q_py = str(root / ".venv" / "bin" / "python")
-    cephalo_py = str(PRIORITY_PROJECTS["cephalo"].path / ".venv" / "bin" / "python")
-    checks: list[dict[str, Any]] = []
-    notes: list[str] = []
-    screenshots: list[str] = []
-
-    ut = run_cmd([q_py, "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"], cwd=root, timeout=180)
-    ut_tail = (ut["stderr"] or ut["stdout"]).strip().splitlines()
-    checks.append(_check_result("unittest-suite", ut["returncode"] == 0, ut_tail[-1] if ut_tail else ""))
-
-    help_res = run_cmd([q_py, "quadrel.py", "--help"], cwd=root, timeout=30)
-    checks.append(_check_result("cli-help", help_res["returncode"] == 0))
-
-    ch_res = run_cmd([q_py, "quadrel.py", "channel", "list"], cwd=root, timeout=30)
-    checks.append(_check_result("cli-channel-list", ch_res["returncode"] == 0))
-
-    art_res = run_cmd([q_py, "quadrel.py", "art", "catalog"], cwd=root, timeout=30)
-    checks.append(_check_result("cli-art-catalog", art_res["returncode"] == 0))
-
-    bad_res = run_cmd([q_py, "quadrel.py", "__invalid_cmd__"], cwd=root, timeout=20)
-    bad_clean = bad_res["returncode"] != 0 and "Traceback (most recent call last)" not in bad_res["stderr"]
-    checks.append(_check_result("cli-invalid-cmd-dx", bad_clean, f"rc={bad_res['returncode']}"))
-
-    tmp_dir = Path(tempfile.mkdtemp(prefix="quadrel_probe_"))
-    tmp_store = tmp_dir / "suggestions.jsonl"
-    port = find_free_port()
-    srv_proc: subprocess.Popen[str] | None = None
-    try:
-        srv_code = (
-            "from pathlib import Path\n"
-            "from src.landing_server import serve_landing\n"
-            f"serve_landing('127.0.0.1', {port}, landing_dir=Path('landing'), store_path=Path({str(tmp_store)!r}))\n"
-        )
-        srv_proc = subprocess.Popen(
-            [q_py, "-u", "-c", srv_code],
-            cwd=str(root),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            start_new_session=True,
-        )
-        base_url = f"http://127.0.0.1:{port}"
-        ready = wait_http_ready(f"{base_url}/", timeout=15.0, proc=srv_proc)
-        checks.append(_check_result("landing-server-boot", ready, f"port={port}"))
-        if ready:
-            lp = run_cmd(
-                [
-                    cephalo_py,
-                    str(SCRIPTS_DIR / "persona_web_probe.py"),
-                    "--base-url",
-                    base_url,
-                    "--out-dir",
-                    str(screenshots_dir),
-                    "--prefix",
-                    "quadrel_landing",
-                    "--persona-mode",
-                    persona_mode,
-                    "--quadrel-api-test",
-                    "--quadrel-store-path",
-                    str(tmp_store),
-                ],
-                cwd=root,
-                timeout=60,
-            )
-            lp_ok = lp["returncode"] == 0
-            lp_detail = lp["stderr"] or ""
-            try:
-                parsed = json.loads(lp["stdout"])
-                s = parsed.get("summary", {})
-                lp_detail = (
-                    f"{s.get('passed', 0)}/{s.get('totalChecks', 0)} ok, "
-                    f"overflow={s.get('overflows', 0)}, a11yWarn={s.get('a11yWarnings', 0)}"
-                )
-                _collect_browser_notes("quadrel landing", parsed.get("uiChecks", []), notes, screenshots)
-                for leak in (parsed.get("defaultLeaks") or [])[:2]:
-                    notes.append(f"quadrel landing default-leak: {leak}")
-                for cq in (parsed.get("contentQualityIssues") or [])[:2]:
-                    notes.append(f"quadrel landing quality: {cq}")
-                for ac in parsed.get("apiChecks", []):
-                    if not ac.get("passed"):
-                        notes.append(f"quadrel API {ac['name']} expected {ac['expected']} got {ac['status']}")
-            except json.JSONDecodeError:
-                lp_ok = False
-            checks.append(_check_result("landing-browser-api-probe", lp_ok, lp_detail))
-        else:
-            checks.append(_check_result("landing-browser-api-probe", False, "skipped: landing server failed to boot"))
-    finally:
-        stop_process_group(srv_proc)
-        shutil.rmtree(tmp_dir, ignore_errors=True)
-
-    passed_count = sum(1 for c in checks if c["passed"])
-    return {
-        "project": "quadrel",
-        "ok": passed_count == len(checks),
-        "passed": passed_count,
-        "total": len(checks),
-        "checks": checks,
-        "notes": notes[:8],
-        "screenshots": screenshots,
-    }
-
-
-def _create_scanner_fixture_repo() -> Path:
-    tmp = Path(tempfile.mkdtemp(prefix="routine_scanner_fixture_"))
-    (tmp / "src").mkdir()
-    (tmp / "empty_dir").mkdir()
-    (tmp / "src" / "clean.py").write_text("def add(a: int, b: int) -> int:\n    return a + b\n", encoding="utf-8")
-    (tmp / "src" / "hotspot.py").write_text(
-        "import json\n"
-        "def process_items(items):\n"
-        "    out = []\n"
-        "    for item in items:\n"
-        "        for sub in item:\n"
-        "            with open('/dev/null', 'r') as fh:\n"
-        "                data = fh.read()\n"
-        "            out.append(json.loads(json.dumps({'x': sub, 'd': data})))\n"
-        "    return out\n",
-        encoding="utf-8",
-    )
-    (tmp / "src" / "árvíz.py").write_text("GREETING = 'Árvíztűrő tükörfúrógép'\n", encoding="utf-8")
-    (tmp / "src" / "broken_syntax.py").write_text("def broken(:\n    pass\n", encoding="utf-8")
-    return tmp
-
-
-def probe_code_audit() -> dict[str, Any]:
-    """Run code-audit unit tests plus real fixture-repo scan & render DX checks."""
-    root = PRIORITY_PROJECTS["code-audit"].path
-    checks: list[dict[str, Any]] = []
-    notes: list[str] = []
-
-    ut = run_cmd(["python3", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_*.py"], cwd=root, timeout=60)
-    ut_tail = (ut["stderr"] or ut["stdout"]).strip().splitlines()
-    checks.append(_check_result("unittest-suite", ut["returncode"] == 0, ut_tail[-1] if ut_tail else ""))
-
-    fixture = _create_scanner_fixture_repo()
-    try:
-        sc = run_cmd(["python3", "scripts/scan.py", str(fixture), "--no-tools"], cwd=root, timeout=60)
-        facts_path = Path(sc["stdout"].strip().splitlines()[-1]) if sc["stdout"].strip() else Path()
-        facts_ok = sc["returncode"] == 0 and facts_path.is_file()
-        checks.append(_check_result("fixture-scan-e2e", facts_ok, str(facts_path) if facts_ok else sc["stderr"][:140]))
-
-        if facts_ok:
-            r80 = run_cmd(
-                ["python3", "scripts/render.py", str(facts_path), "--page", "overview", "--cols", "80"],
-                cwd=root,
-                timeout=30,
-                env={"NO_COLOR": "1"},
-            )
-            max_w = max((len(line) for line in r80["stdout"].splitlines()), default=0)
-            checks.append(_check_result("render-overview-80col", r80["returncode"] == 0 and max_w <= 88, f"max_cols={max_w}"))
-            if max_w > 82:
-                notes.append(f"code-audit overview exceeded 80 cols (max={max_w})")
-
-            rsec = run_cmd(
-                ["python3", "scripts/render.py", str(facts_path), "--page", "security", "--cols", "130"],
-                cwd=root,
-                timeout=30,
-            )
-            checks.append(_check_result("render-security-page", rsec["returncode"] == 0))
-
-        bad = run_cmd(["python3", "scripts/scan.py", str(fixture / "does_not_exist"), "--no-tools"], cwd=root, timeout=20)
-        bad_ok = bad["returncode"] != 0 and "Traceback (most recent call last)" not in bad["stderr"]
-        checks.append(_check_result("invalid-scope-dx", bad_ok, f"rc={bad['returncode']}"))
-    finally:
-        shutil.rmtree(fixture, ignore_errors=True)
-
-    passed_count = sum(1 for c in checks if c["passed"])
-    return {
-        "project": "code-audit",
-        "ok": passed_count == len(checks),
-        "passed": passed_count,
-        "total": len(checks),
-        "checks": checks,
-        "notes": notes[:8],
-        "screenshots": [],
-    }
-
-
-def probe_code_performance() -> dict[str, Any]:
-    """Run code-performance unit tests plus real fixture-repo scan & render DX checks."""
-    root = PRIORITY_PROJECTS["code-performance"].path
-    checks: list[dict[str, Any]] = []
-    notes: list[str] = []
-
-    ut = run_cmd(["python3", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_*.py"], cwd=root, timeout=60)
-    ut_tail = (ut["stderr"] or ut["stdout"]).strip().splitlines()
-    checks.append(_check_result("unittest-suite", ut["returncode"] == 0, ut_tail[-1] if ut_tail else ""))
-
-    fixture = _create_scanner_fixture_repo()
-    try:
-        sc = run_cmd(["python3", "scripts/scan.py", str(fixture)], cwd=root, timeout=60)
-        facts_path = Path(sc["stdout"].strip().splitlines()[-1]) if sc["stdout"].strip() else Path()
-        facts_ok = sc["returncode"] == 0 and facts_path.is_file()
-        checks.append(_check_result("fixture-scan-e2e", facts_ok, str(facts_path) if facts_ok else sc["stderr"][:140]))
-
-        if facts_ok:
-            r80 = run_cmd(
-                ["python3", "scripts/render.py", str(facts_path), "--page", "overview", "--cols", "80"],
-                cwd=root,
-                timeout=30,
-                env={"NO_COLOR": "1"},
-            )
-            max_w = max((len(line) for line in r80["stdout"].splitlines()), default=0)
-            checks.append(_check_result("render-overview-80col", r80["returncode"] == 0 and max_w <= 88, f"max_cols={max_w}"))
-            if max_w > 82:
-                notes.append(f"code-performance overview exceeded 80 cols (max={max_w})")
-
-            rhot = run_cmd(
-                ["python3", "scripts/render.py", str(facts_path), "--page", "hotpaths", "--cols", "130"],
-                cwd=root,
-                timeout=30,
-            )
-            checks.append(_check_result("render-hotpaths-page", rhot["returncode"] == 0))
-
-        bad = run_cmd(["python3", "scripts/scan.py", str(fixture / "does_not_exist")], cwd=root, timeout=20)
-        bad_ok = bad["returncode"] != 0 and "Traceback (most recent call last)" not in bad["stderr"]
-        checks.append(_check_result("invalid-scope-dx", bad_ok, f"rc={bad['returncode']}"))
-    finally:
-        shutil.rmtree(fixture, ignore_errors=True)
-
-    passed_count = sum(1 for c in checks if c["passed"])
-    return {
-        "project": "code-performance",
-        "ok": passed_count == len(checks),
-        "passed": passed_count,
-        "total": len(checks),
-        "checks": checks,
-        "notes": notes[:8],
-        "screenshots": [],
-    }
-
-
-def probe_code_legal() -> dict[str, Any]:
-    """Run code-legal unit tests plus real fixture-repo scan & invalid-scope DX checks."""
-    root = PRIORITY_PROJECTS["code-legal"].path
-    checks: list[dict[str, Any]] = []
-    notes: list[str] = []
-
-    ut = run_cmd(["python3", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_*.py"], cwd=root, timeout=60)
-    ut_tail = (ut["stderr"] or ut["stdout"]).strip().splitlines()
-    checks.append(_check_result("unittest-suite", ut["returncode"] == 0, ut_tail[-1] if ut_tail else ""))
-
-    fixture = _create_scanner_fixture_repo()
-    try:
-        (fixture / "package.json").write_text('{"name":"legal-fixture","dependencies":{"gplpkg":"1.0.0"}}\n', encoding="utf-8")
-        (fixture / "package-lock.json").write_text(
-            json.dumps({"packages": {"node_modules/gplpkg": {"license": "GPL-3.0"}}}),
-            encoding="utf-8",
-        )
-        (fixture / "src" / "tracker.py").write_text("from playwright.sync_api import sync_playwright\nposthog = 'sdk'\n", encoding="utf-8")
-
-        sc = run_cmd(["python3", "scripts/scan.py", str(fixture)], cwd=root, timeout=60)
-        facts_path = Path(sc["stdout"].strip().splitlines()[-1]) if sc["stdout"].strip() else Path()
-        facts_ok = sc["returncode"] == 0 and facts_path.is_file() and facts_path.with_name("leads.txt").is_file()
-        detail = str(facts_path) if facts_ok else sc["stderr"][:140]
-        if facts_ok:
-            facts = json.loads(facts_path.read_text(encoding="utf-8"))
-            has_gpl = any(d.get("license") == "GPL-3.0" for d in facts.get("dependency_license_risks", []))
-            missing_lic = facts.get("project_files", {}).get("license") == []
-            has_hits = len(facts.get("code_hits", [])) >= 2
-            facts_ok = has_gpl and missing_lic and has_hits
-            detail = f"gpl={has_gpl} missing_lic={missing_lic} hits={len(facts.get('code_hits', []))}"
-        checks.append(_check_result("fixture-scan-e2e", facts_ok, detail))
-
-        bad = run_cmd(["python3", "scripts/scan.py", str(fixture / "does_not_exist")], cwd=root, timeout=20)
-        bad_ok = bad["returncode"] != 0 and "Traceback (most recent call last)" not in bad["stderr"]
-        checks.append(_check_result("invalid-scope-dx", bad_ok, f"rc={bad['returncode']}"))
-    finally:
-        shutil.rmtree(fixture, ignore_errors=True)
-
-    passed_count = sum(1 for c in checks if c["passed"])
-    return {
-        "project": "code-legal",
-        "ok": passed_count == len(checks),
-        "passed": passed_count,
-        "total": len(checks),
-        "checks": checks,
-        "notes": notes[:8],
-        "screenshots": [],
-    }
-
-
-def probe_script_anything() -> dict[str, Any]:
-    """Run ScriptAnything pytest suite, Tier A Token/Time/Precision benchmark, and CLI/installer DX checks."""
-    root = PRIORITY_PROJECTS["script-anything"].path
-    pytest_bin = str(PRIORITY_PROJECTS["cephalo"].path / ".venv" / "bin" / "pytest")
-    if not Path(pytest_bin).is_file():
-        pytest_bin = shutil.which("pytest") or "pytest"
-    checks: list[dict[str, Any]] = []
-    notes: list[str] = []
-
-    pt = run_cmd([pytest_bin, "-q", "tests/"], cwd=root, timeout=90)
-    pt_tail = (pt["stdout"] or pt["stderr"]).strip().splitlines()
-    checks.append(_check_result("pytest-suite", pt["returncode"] == 0, pt_tail[-1] if pt_tail else ""))
-
-    bench = run_script_anything_measure(repeats=3)
-    bench_ok = bool(bench.get("ok"))
-    bench_detail = bench.get("detail") or bench.get("error", "")
-    checks.append(_check_result("benchmark-measure", bench_ok, bench_detail))
-    if bench_ok:
-        for w in (bench.get("report", {}).get("precision", {}).get("weakest_checks") or [])[:3]:
-            if w.get("f1_pct", 100.0) < 100.0:
-                notes.append(f"script-anything {w['name']} F1={w['f1_pct']}% missed={','.join(w.get('missed', [])[:3])}")
-
-    h_res = run_cmd(["python3", "scripts/sa.py", "--help"], cwd=root, timeout=20)
-    checks.append(_check_result("cli-help", h_res["returncode"] == 0 and "ScriptAnything" in h_res["stdout"]))
-
-    p_res = run_cmd(["python3", "scripts/sa.py", "probe", "--tools", "python3,git", "--json"], cwd=root, timeout=20)
-    p_ok = False
-    if p_res["returncode"] == 0:
-        try:
-            p_ok = "os" in json.loads(p_res["stdout"])
-        except json.JSONDecodeError:
-            p_ok = False
-    checks.append(_check_result("cli-probe-json", p_ok))
-
-    bad_res = run_cmd(["python3", "scripts/sa.py", "__invalid_cmd__"], cwd=root, timeout=20)
-    bad_ok = bad_res["returncode"] != 0 and "Traceback (most recent call last)" not in bad_res["stderr"]
-    checks.append(_check_result("cli-invalid-cmd-dx", bad_ok, f"rc={bad_res['returncode']}"))
-
-    inst_res = run_cmd(["python3", "scripts/install.py", "--dry-run", "--json"], cwd=root, timeout=20)
-    inst_ok = False
-    if inst_res["returncode"] == 0:
-        try:
-            inst_ok = "results" in json.loads(inst_res["stdout"])
-        except json.JSONDecodeError:
-            inst_ok = False
-    checks.append(_check_result("installer-dry-run-json", inst_ok))
-
-    passed_count = sum(1 for c in checks if c["passed"])
-    return {
-        "project": "script-anything",
-        "ok": passed_count == len(checks),
-        "passed": passed_count,
-        "total": len(checks),
-        "checks": checks,
-        "notes": notes[:8],
-        "screenshots": [],
-        "benchmark": bench.get("report"),
-    }
-
-
-def run_script_anything_measure(repeats: int = 5) -> dict[str, Any]:
-    """Run ScriptAnything Tier A deterministic Token/Time/Precision benchmark."""
-    root = PRIORITY_PROJECTS["script-anything"].path
-    res = run_cmd(["python3", "benchmarks/measure.py", "--repeats", str(repeats), "--json"], cwd=root, timeout=120)
-    if res["returncode"] != 0 or not res["stdout"].strip():
-        return {"ok": False, "error": (res["stderr"] or res["stdout"])[-240:]}
-    try:
-        report = json.loads(res["stdout"])
-    except json.JSONDecodeError as exc:
-        return {"ok": False, "error": f"Invalid measure JSON: {exc}"}
-    tok = report.get("tokens", {})
-    tm = report.get("time", {})
-    pr = report.get("precision", {})
-    detail = (
-        f"tok_save={tok.get('context_token_savings_pct')}%, "
-        f"speedup={tm.get('batch_speedup_x')}x, "
-        f"P/R/F1={pr.get('precision_pct')}/{pr.get('recall_pct')}/{pr.get('f1_pct')}%"
-    )
-    return {"ok": True, "detail": detail, "report": report}
-
-
-def run_script_anything_ab(
-    *,
-    date_str: str | None = None,
-    task_ids: list[str] | None = None,
-    count: int = 2,
-    timeout_s: int = 180,
-) -> dict[str, Any]:
-    """Run ScriptAnything Tier B live paired agy A/B benchmark."""
-    root = PRIORITY_PROJECTS["script-anything"].path
-    cmd = ["python3", "benchmarks/agent_ab.py", "--timeout", str(timeout_s), "--json"]
-    if task_ids:
-        cmd.extend(["--tasks", ",".join(task_ids)])
-    else:
-        cmd.extend(["--count", str(count)])
-        if date_str:
-            cmd.extend(["--date", date_str])
-    res = run_cmd(cmd, cwd=root, timeout=(timeout_s * 2 * max(1, len(task_ids or []) or count)) + 120, max_stdout=400_000)
-    if res["returncode"] != 0 or not res["stdout"].strip():
-        return {"ok": False, "error": (res["stderr"] or res["stdout"])[-240:]}
-    try:
-        report = json.loads(res["stdout"])
-    except json.JSONDecodeError as exc:
-        return {"ok": False, "error": f"Invalid A/B JSON: {exc}"}
-    return {"ok": True, "report": report}
 
 
 def run_all_e2e_probes(
@@ -824,34 +279,43 @@ def run_all_e2e_probes(
     screenshots_dir: Path,
     persona_mode: str = "default",
 ) -> dict[str, dict[str, Any]]:
-    """Execute real-world E2E probes sequentially across requested priority projects."""
+    """Execute real-world E2E probes sequentially across requested active projects."""
     screenshots_dir.mkdir(parents=True, exist_ok=True)
-    runners = {
-        "getmynews": lambda: probe_getmynews(screenshots_dir, persona_mode),
-        "cephalo": lambda: probe_cephalo(screenshots_dir, persona_mode),
-        "quadrel": lambda: probe_quadrel(screenshots_dir, persona_mode),
-        "code-audit": probe_code_audit,
-        "code-performance": probe_code_performance,
-        "code-legal": probe_code_legal,
-        "script-anything": probe_script_anything,
-    }
-    selected = projects_subset or list(PRIORITY_PROJECTS.keys())
+    active = get_active_projects(include_routine_runner=False, auto_discover=True)
+    selected = projects_subset or list(active.keys())
     results: dict[str, dict[str, Any]] = {}
     for name in selected:
-        fn = runners.get(name)
-        if fn is None:
+        spec = active.get(name)
+        if spec is None:
             continue
-        results[name] = fn()
+        try:
+            results[name] = probe_generic_repo(
+                name,
+                spec.path,
+                spec=spec,
+                screenshots_dir=screenshots_dir,
+                persona_mode=persona_mode,
+            )
+        except Exception as exc:
+            results[name] = {
+                "project": name,
+                "ok": False,
+                "passed": 0,
+                "total": 1,
+                "checks": [_check_result("probe-exception", False, str(exc)[:200])],
+                "notes": [f"[{name}] probe raised exception: {exc}"],
+                "screenshots": [],
+            }
     return results
 
 
 def run_static_scanner(pass_key: str, project_name: str, project_path: Path) -> dict[str, Any]:
-    """Run deterministic code-audit, code-performance, or code-legal scanner and extract compact facts."""
-    scanner = SCANNERS.get(pass_key)
+    """Run optional external static scanner for audit, perf, or legal passes."""
+    scanner = get_scanners().get(pass_key)
     if scanner is None or not scanner.is_file():
-        return {"ok": False, "error": f"Scanner missing for pass {pass_key}"}
+        return {"ok": True, "skipped": True, "reason": f"no external {pass_key} scanner configured"}
 
-    cmd = ["python3", str(scanner), str(project_path)]
+    cmd = [sys.executable, str(scanner), str(project_path)]
     if pass_key == "audit":
         has_tools = any(shutil.which(t) for t in ("semgrep", "gitleaks", "osv-scanner"))
         if not has_tools:
@@ -923,7 +387,6 @@ def run_static_scanner(pass_key: str, project_name: str, project_path: Path) -> 
             "leads_preview": leads_preview,
         }
 
-    # legal
     hits = facts.get("code_hits", [])
     high_count = sum(1 for h in hits if h.get("sev") == "high")
     med_count = sum(1 for h in hits if h.get("sev") == "med")
@@ -939,37 +402,52 @@ def run_static_scanner(pass_key: str, project_name: str, project_path: Path) -> 
     }
 
 
-def run_quick_repo_tests(project_name: str) -> dict[str, Any]:
+def run_quick_repo_tests(
+    project_name: str,
+    project_path: Path | None = None,
+    *,
+    spec: ProjectSpec | None = None,
+) -> dict[str, Any]:
     """Run fast, non-destructive verification tests for a single repository."""
-    spec = get_git_sync_projects()[project_name]
-    root = spec.path
-    if project_name == "getmynews":
-        res = run_cmd(["bun", "run", "test"], cwd=root, timeout=180, env={"NODE_ENV": "test"})
-    elif project_name == "cephalo":
-        res = run_cmd(
-            [
-                str(root / ".venv" / "bin" / "pytest"),
-                "-q",
-                "tests/test_mcp_server.py",
-                "tests/test_token_efficiency.py",
-                "tests/test_memory_cleaner.py",
-            ],
-            cwd=root,
-            timeout=90,
-        )
-    elif project_name == "quadrel":
-        res = run_cmd([str(root / ".venv" / "bin" / "python"), "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"], cwd=root, timeout=180)
-    elif project_name in ("code-audit", "code-performance", "code-legal"):
-        res = run_cmd(["python3", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_*.py"], cwd=root, timeout=60)
-    elif project_name == "script-anything":
-        pytest_bin = str(PRIORITY_PROJECTS["cephalo"].path / ".venv" / "bin" / "pytest")
-        if not Path(pytest_bin).is_file():
-            pytest_bin = shutil.which("pytest") or "pytest"
-        res = run_cmd([pytest_bin, "-q", "tests/"], cwd=root, timeout=90)
-    elif project_name == "routine-runner":
-        res = run_cmd(["python3", "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"], cwd=root, timeout=60)
+    resolved_spec = spec
+    if project_path is not None:
+        root = project_path
     else:
-        return {"ok": True, "detail": "no configured tests"}
+        resolved_spec = resolved_spec or get_git_sync_projects().get(project_name)
+        if resolved_spec is None:
+            return {"ok": True, "detail": "no configured tests"}
+        root = resolved_spec.path
+    if not root.is_dir():
+        return {"ok": False, "detail": f"project path missing: {root}"}
+
+    if resolved_spec and resolved_spec.test_cmd:
+        res = run_cmd(list(resolved_spec.test_cmd), cwd=root, timeout=180)
+    elif (root / ".venv" / "bin" / "pytest").is_file() and (root / "tests").is_dir():
+        res = run_cmd([str(root / ".venv" / "bin" / "pytest"), "-q"], cwd=root, timeout=120)
+    elif shutil.which("pytest") and (root / "tests").is_dir():
+        res = run_cmd(["pytest", "-q"], cwd=root, timeout=120)
+    elif (root / "tests").is_dir() and any((root / "tests").glob("test_*.py")):
+        res = run_cmd([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"], cwd=root, timeout=120)
+    elif (root / "scripts").is_dir() and any((root / "scripts").glob("test_*.py")):
+        res = run_cmd([sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "test_*.py"], cwd=root, timeout=120)
+    elif (root / "Cargo.toml").is_file():
+        res = run_cmd(["cargo", "test", "--quiet"], cwd=root, timeout=180)
+    elif (root / "go.mod").is_file() and shutil.which("go"):
+        res = run_cmd(["go", "test", "./..."], cwd=root, timeout=180)
+    elif (root / "package.json").is_file():
+        try:
+            pkg = json.loads((root / "package.json").read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            pkg = {}
+        scripts = pkg.get("scripts") if isinstance(pkg, dict) else {}
+        if isinstance(scripts, dict) and "test" in scripts:
+            runner_bin = "bun" if shutil.which("bun") else "npm"
+            cmd = [runner_bin, "run", "test"] if runner_bin == "bun" else [runner_bin, "test"]
+            res = run_cmd(cmd, cwd=root, timeout=180, env={"NODE_ENV": "test"})
+        else:
+            return {"ok": True, "detail": "no test script in package.json"}
+    else:
+        return {"ok": True, "detail": "no test suite detected"}
 
     tail = (res["stdout"] + "\n" + res["stderr"]).strip().splitlines()
     return {"ok": res["returncode"] == 0, "detail": tail[-1] if tail else f"rc={res['returncode']}"}

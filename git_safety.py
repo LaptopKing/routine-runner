@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import os
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -36,11 +37,13 @@ class RepoChanges:
 
 
 def _git(repo_path: Path, *args: str, timeout: int = 15) -> subprocess.CompletedProcess[str]:
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     return subprocess.run(
         ["git", "-C", str(repo_path), *args],
         capture_output=True,
         text=True,
         timeout=timeout,
+        env=env,
     )
 
 
@@ -373,3 +376,43 @@ def inspect_repo_git_sync(name: str, repo_path: Path, *, fetch: bool = False) ->
 def inspect_all_git_sync(projects: dict[str, Any], *, fetch: bool = False) -> dict[str, GitSyncStatus]:
     """Inspect git-sync status across all configured repositories."""
     return {name: inspect_repo_git_sync(name, spec.path, fetch=fetch) for name, spec in projects.items()}
+
+
+def safe_auto_push(repo_path: Path, *, dry_run: bool = False) -> dict[str, Any]:
+    """Safely push ahead commits on a non-diverged, non-detached branch without force-pushing."""
+    st = inspect_repo_git_sync(repo_path.name, repo_path, fetch=True)
+    if not st.is_git:
+        return {"pushed": False, "reason": "not a git repository"}
+    if st.detached or not st.branch:
+        return {"pushed": False, "reason": "detached HEAD"}
+    if not st.remotes:
+        return {"pushed": False, "reason": "no git remotes configured"}
+    if st.diverged or st.behind > 0:
+        return {"pushed": False, "reason": f"branch diverged/behind (ahead={st.ahead}, behind={st.behind})"}
+    if st.ahead <= 0:
+        return {"pushed": False, "reason": "nothing ahead to push"}
+
+    if dry_run:
+        return {
+            "pushed": False,
+            "dry_run": True,
+            "would_push": True,
+            "branch": st.branch,
+            "ahead": st.ahead,
+        }
+
+    if st.upstream:
+        args = ("push",)
+    else:
+        remote = "origin" if "origin" in st.remotes else st.remotes[0]
+        args = ("push", "-u", remote, st.branch)
+
+    try:
+        res = _git(repo_path, *args, timeout=30)
+    except subprocess.TimeoutExpired:
+        return {"pushed": False, "branch": st.branch, "ahead": st.ahead, "error": "git push timed out (30s)"}
+
+    if res.returncode == 0:
+        return {"pushed": True, "branch": st.branch, "ahead": st.ahead, "error": ""}
+    err = (res.stderr or res.stdout or f"git push exited {res.returncode}").strip()[:240]
+    return {"pushed": False, "branch": st.branch, "ahead": st.ahead, "error": err}

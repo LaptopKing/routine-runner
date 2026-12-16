@@ -1,0 +1,41 @@
+{
+  "projects_root": "..",
+  "exclude": [],
+  "projects": {
+    "my-web-app": {
+      "path": "my-web-app",
+      "special_focus": true,
+      "surfaces": ["web-ui", "api-dx"],
+      "description": "Example full-stack web application.",
+      "core_promises": [
+        "Fast first-time load with zero unhandled console errors."
+      ],
+      "critical_journeys": [
+        "Landing page loads cleanly and primary CTA navigates without errors."
+      ],
+      "test_cmd": ["npm", "test"],
+      "web_probe": {
+        "dev_cmd": ["npm", "run", "dev", "--", "--port", "{port}"],
+        "ready_path": "/",
+        "routes": ["/", "/about"],
+        "api_endpoints": ["/api/health"]
+      }
+    },
+    "my-cli-tool": {
+      "path": "my-cli-tool",
+      "special_focus": false,
+      "surfaces": ["cli-dx"],
+      "description": "Example Python CLI tool.",
+      "test_cmd": ["pytest", "-q"],
+      "services": []
+    }
+  },
+  "autonomy": {
+    "active_days": 30,
+    "max_daily_tokens": 1500000,
+    "poll_seconds": 300,
+    "cooldown_minutes": 30,
+    "max_batch_items": 3,
+    "product_interval_hours": 6
+  }
+}

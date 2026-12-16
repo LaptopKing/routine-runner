@@ -93,7 +93,7 @@ class TestDiscordNotify(unittest.TestCase):
             "pass_number": 1,
             "pass_title": "Security & Maintenance",
             "status": "skipped_delta",
-            "skipped_repos": {"cephalo": "unchanged & clean (1.0d ago)"},
+            "skipped_repos": {"demo-app": "unchanged & clean (1.0d ago)"},
             "repo_changes": {},
             "agy_usage": {},
             "duration_s": 2.4,
@@ -109,10 +109,10 @@ class TestDiscordNotify(unittest.TestCase):
             "pass_title": "Real-World E2E & Daily Persona Attack",
             "status": "completed",
             "persona": {"id": "k", "name": "Morgan", "archetype": "accessibility", "tagline": "No mouse"},
-            "probes": {"getmynews": {"ok": True, "passed": 4, "total": 4}},
+            "probes": {"demo-web": {"ok": True, "passed": 4, "total": 4}},
             "findings": ["Fixed missing aria-label"],
             "fixes": ["Added aria-label"],
-            "repo_changes": {"getmynews": {"commits": [{"sha": "abc1234", "subject": "fix(a11y): label", "shortstat": "1 file changed"}]}},
+            "repo_changes": {"demo-web": {"commits": [{"sha": "abc1234", "subject": "fix(a11y): label", "shortstat": "1 file changed"}]}},
             "agy_usage": {"total_tokens": 12400},
             "duration_s": 91.2,
             "model": "gemini-pro-orchestrator-neon",
@@ -130,47 +130,9 @@ class TestDiscordNotify(unittest.TestCase):
         self.assertEqual(rollup_fail["color"], COLOR_RED)
 
         rec5 = {
-            "date": "2026-12-08",
-            "pass_key": "script-anything",
-            "pass_number": 5,
-            "pass_title": "ScriptAnything Measure -> Improve -> Re-measure",
-            "status": "completed",
-            "sa_metrics": {
-                "before": {
-                    "tokens": {"context_token_savings_pct": 95.0},
-                    "time": {"batch_speedup_x": 3.1, "sa_batch_ms": 140.0},
-                    "precision": {"precision_pct": 100.0, "recall_pct": 96.0, "f1_pct": 97.96},
-                },
-                "after": {
-                    "tokens": {"context_token_savings_pct": 96.2},
-                    "time": {"batch_speedup_x": 3.4, "sa_batch_ms": 125.0},
-                    "precision": {"precision_pct": 100.0, "recall_pct": 100.0, "f1_pct": 100.0},
-                },
-                "ab_after": {
-                    "aggregate": {
-                        "tasks_run": 2,
-                        "token_delta_pct": -18.5,
-                        "time_delta_pct": -12.0,
-                        "turns_delta": -2,
-                        "baseline_precision_pct": 90.0,
-                        "sa_precision_pct": 100.0,
-                    }
-                },
-            },
-            "repo_changes": {},
-            "agy_usage": {"total_tokens": 9000},
-            "duration_s": 55.0,
-            "model": "gemini-pro-orchestrator-neon",
-        }
-        e5 = build_pass_embed(rec5)
-        self.assertIn("Pass 5/", e5["title"])
-        field_names = [f["name"] for f in e5["fields"]]
-        self.assertIn("📊 Token / Time / Precision Scoreboard", field_names)
-
-        rec6 = {
             **rec1,
             "pass_key": "git-sync",
-            "pass_number": 6,
+            "pass_number": 5,
             "pass_title": "Git Sync & Publish (Uncommitted & Unpushed)",
             "status": "completed",
             "git_sync": {
@@ -198,9 +160,9 @@ class TestDiscordNotify(unittest.TestCase):
                 },
             },
         }
-        e6 = build_pass_embed(rec6)
-        self.assertEqual(e6["color"], COLOR_GREEN)
-        self.assertIn("🔄 Git Sync Scoreboard", [f["name"] for f in e6["fields"]])
+        e5 = build_pass_embed(rec5)
+        self.assertEqual(e5["color"], COLOR_GREEN)
+        self.assertIn("🔄 Git Sync Scoreboard", [f["name"] for f in e5["fields"]])
 
         rollup_all = build_daily_rollup_embed(
             "2026-12-08",
@@ -210,12 +172,10 @@ class TestDiscordNotify(unittest.TestCase):
                 {**rec1, "pass_key": "legal", "status": "completed"},
                 rec4,
                 rec5,
-                rec6,
             ],
         )
         self.assertEqual(rollup_all["color"], COLOR_GREEN)
         self.assertIn("Pass 5", rollup_all["fields"][0]["value"])
-        self.assertIn("Pass 6", rollup_all["fields"][0]["value"])
 
     def test_send_discord_embed_with_markdown_attachment(self) -> None:
         captured: dict[str, object] = {}
@@ -249,7 +209,7 @@ class TestDiscordNotify(unittest.TestCase):
             "status": "completed",
             "findings": [
                 {
-                    "project": "getmynews",
+                    "project": "demo-web",
                     "area": "security",
                     "severity": "critical",
                     "journey": "/channels",
@@ -270,7 +230,7 @@ class TestDiscordNotify(unittest.TestCase):
         names = [f["name"] for f in embed["fields"]]
         self.assertIn("💡 Product & Business-Logic Proposals", names)
         findings_val = next(f["value"] for f in embed["fields"] if f["name"] == "🔍 Key Findings")
-        self.assertIn("[CRITICAL] **getmynews**", findings_val)
+        self.assertIn("[CRITICAL] **demo-web**", findings_val)
         self.assertIn("Report: pass-persona-e2e.md", embed["footer"]["text"])
 
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real-browser Playwright + API contract probe for Python-served UIs (Cephalo DeepWiki, Quadrel Landing)."""
+"""Real-browser Playwright + API contract probe for web UIs."""
 
 from __future__ import annotations
 
@@ -25,54 +25,12 @@ def _http_json(url: str, method: str = "GET", body: bytes | None = None, headers
         return 0, str(exc)
 
 
-def run_quadrel_api_tests(base_url: str, store_path: Path | None) -> list[dict[str, Any]]:
-    """Exercise Quadrel landing POST /api/topic-suggestions happy, edge, and hostile cases."""
-    endpoint = f"{base_url.rstrip('/')}/api/topic-suggestions"
+def run_api_endpoint_tests(base_url: str, endpoints: list[str]) -> list[dict[str, Any]]:
+    """Verify read-only JSON API endpoints respond with HTTP 200 and valid JSON."""
     results: list[dict[str, Any]] = []
-
-    cases = [
-        ("valid-unicode", "POST", json.dumps({"topic": "Árvíztűrő tükörfúrógép manufacturing", "track": "craft", "email": ""}).encode(), {"Content-Type": "application/json"}, 201),
-        ("empty-topic", "POST", json.dumps({"topic": "   "}).encode(), {"Content-Type": "application/json"}, 400),
-        ("too-long-topic", "POST", json.dumps({"topic": "x" * 1005}).encode(), {"Content-Type": "application/json"}, 400),
-        ("malformed-json", "POST", b"{bad-json", {"Content-Type": "application/json"}, 400),
-        ("wrong-type-json", "POST", b"[1, 2, 3]", {"Content-Type": "application/json"}, 400),
-        ("xss-payload", "POST", json.dumps({"topic": "<script>alert(1)</script> alloy casting"}).encode(), {"Content-Type": "application/json"}, 201),
-        ("options-cors", "OPTIONS", None, {}, 204),
-        ("unknown-post-path", "POST", b"{}", {"Content-Type": "application/json"}, 404),
-    ]
-
-    for name, method, body, hdrs, expected_status in cases:
-        url = f"{base_url.rstrip('/')}/api/nope" if name == "unknown-post-path" else endpoint
-        status, resp_body = _http_json(url, method=method, body=body, headers=hdrs)
-        results.append(
-            {
-                "name": name,
-                "status": status,
-                "expected": expected_status,
-                "passed": status == expected_status,
-                "snippet": resp_body[:160],
-            }
-        )
-
-    if store_path is not None and store_path.is_file():
-        lines = store_path.read_text(encoding="utf-8", errors="replace").splitlines()
-        results.append(
-            {
-                "name": "store-persisted-jsonl",
-                "status": 200 if len(lines) == 2 else 500,
-                "expected": 200,
-                "passed": len(lines) == 2,
-                "snippet": f"lines={len(lines)}",
-            }
-        )
-    return results
-
-
-def run_cephalo_api_tests(base_url: str) -> list[dict[str, Any]]:
-    """Verify Cephalo DeepWiki read-only API endpoints respond with valid JSON."""
-    results: list[dict[str, Any]] = []
-    for ep in ("/api/timeline", "/api/heatmap"):
-        status, body = _http_json(f"{base_url.rstrip('/')}{ep}")
+    for ep in endpoints:
+        path = ep if ep.startswith("/") else f"/{ep}"
+        status, body = _http_json(f"{base_url.rstrip('/')}{path}")
         valid_json = False
         try:
             json.loads(body)
@@ -81,7 +39,7 @@ def run_cephalo_api_tests(base_url: str) -> list[dict[str, Any]]:
             valid_json = False
         results.append(
             {
-                "name": f"GET {ep}",
+                "name": f"GET {path}",
                 "status": status,
                 "expected": 200,
                 "passed": status == 200 and valid_json,
@@ -169,22 +127,20 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--base-url", required=True)
     ap.add_argument("--out-dir", required=True)
-    ap.add_argument("--prefix", default="site")
+    ap.add_argument("--prefix", default="app")
     ap.add_argument("--persona-mode", default="default")
-    ap.add_argument("--quadrel-api-test", action="store_true")
-    ap.add_argument("--quadrel-store-path", default="")
-    ap.add_argument("--cephalo-api-test", action="store_true")
+    ap.add_argument("--routes", default="/")
+    ap.add_argument("--api-endpoints", default="")
     args = ap.parse_args()
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     api_checks: list[dict[str, Any]] = []
-    if args.quadrel_api_test:
-        store = Path(args.quadrel_store_path) if args.quadrel_store_path else None
-        api_checks.extend(run_quadrel_api_tests(args.base_url, store))
-    if args.cephalo_api_test:
-        api_checks.extend(run_cephalo_api_tests(args.base_url))
+    if args.api_endpoints:
+        endpoints = [e.strip() for e in args.api_endpoints.split(",") if e.strip()]
+        if endpoints:
+            api_checks.extend(run_api_endpoint_tests(args.base_url, endpoints))
 
     viewports = [
         {"name": "desktop", "width": 1440, "height": 900, "is_mobile": False, "has_touch": False},

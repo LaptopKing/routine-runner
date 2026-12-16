@@ -19,13 +19,13 @@ class TestRunner(unittest.TestCase):
         text = (
             "Here is what I checked.\n"
             "```json\n"
-            '{"summary": "Fixed 404 test", "findings": [{"project": "getmynews", "severity": "high", "evidence": "F1"}], '
+            '{"summary": "Fixed 404 test", "findings": [{"project": "demo-web", "severity": "high", "evidence": "F1"}], '
             '"fixes": ["X1"], "feature_and_logic_proposals": ["Add instant mode"], "persona_notes": ["P1"], "followups": []}\n'
             "```\n"
         )
         parsed = runner.extract_summary_json(text)
         self.assertEqual(parsed["summary"], "Fixed 404 test")
-        self.assertEqual(parsed["findings"][0]["project"], "getmynews")
+        self.assertEqual(parsed["findings"][0]["project"], "demo-web")
         self.assertEqual(parsed["fixes"], ["X1"])
         self.assertEqual(parsed["feature_and_logic_proposals"], ["Add instant mode"])
 
@@ -43,10 +43,12 @@ class TestRunner(unittest.TestCase):
             lock_path = tpath / "routine.lock"
             fp_path = tpath / "fingerprints.json"
             ph_path = tpath / "persona_history.json"
+            demo_repo = tpath / "demo-app"
+            demo_repo.mkdir()
 
             fake_probe = {
-                "code-audit": {
-                    "project": "code-audit",
+                "demo-app": {
+                    "project": "demo-app",
                     "ok": True,
                     "passed": 5,
                     "total": 5,
@@ -54,6 +56,16 @@ class TestRunner(unittest.TestCase):
                     "notes": [],
                     "screenshots": [],
                 }
+            }
+            from config import ProjectSpec
+            fake_pool = {
+                "demo-app": ProjectSpec(
+                    name="demo-app",
+                    path=demo_repo,
+                    special_focus=False,
+                    surfaces=("cli-dx",),
+                    description="Demo",
+                )
             }
 
             with (
@@ -63,10 +75,11 @@ class TestRunner(unittest.TestCase):
                 patch.object(runner, "LOCK_PATH", lock_path),
                 patch.object(runner, "FINGERPRINTS_PATH", fp_path),
                 patch.object(runner, "PERSONA_HISTORY_PATH", ph_path),
+                patch.object(runner, "get_active_projects", return_value=fake_pool),
                 patch.object(runner, "run_all_e2e_probes", return_value=fake_probe),
             ):
                 rc = runner.main(
-                    ["run", "--pass", "persona-e2e", "--no-agy", "--dry-run", "--projects", "code-audit"]
+                    ["run", "--pass", "persona-e2e", "--no-agy", "--dry-run", "--projects", "demo-app"]
                 )
                 self.assertEqual(rc, 0)
                 day_files = list(runs_dir.glob("*/pass-persona-e2e.json"))
@@ -81,47 +94,6 @@ class TestRunner(unittest.TestCase):
                 rc_dig = runner.main(["digest", "--date", date_str, "--dry-run"])
                 self.assertEqual(rc_dig, 0)
                 self.assertTrue((reports_dir / date_str / "daily-builder-digest.md").is_file())
-
-    def test_run_script_anything_no_agy_dry_run(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            tpath = Path(tmp)
-            runs_dir = tpath / "runs"
-            reports_dir = tpath / "reports"
-            logs_dir = tpath / "logs"
-            lock_path = tpath / "routine.lock"
-            fp_path = tpath / "fingerprints.json"
-            ph_path = tpath / "persona_history.json"
-            sa_hist = tpath / "sa" / "history.jsonl"
-
-            fake_meas = {
-                "ok": True,
-                "detail": "ok",
-                "report": {
-                    "tokens": {"context_token_savings_pct": 95.4, "sa_est_tokens": 1200, "baseline_est_tokens": 26000},
-                    "time": {"batch_speedup_x": 3.2, "sa_batch_ms": 140.0, "naive_chain_ms": 448.0},
-                    "precision": {"precision_pct": 100.0, "recall_pct": 96.0, "f1_pct": 97.96, "weakest_checks": []},
-                },
-            }
-
-            with (
-                patch.object(runner, "RUNS_DIR", runs_dir),
-                patch.object(runner, "REPORTS_DIR", reports_dir),
-                patch.object(runner, "LOGS_DIR", logs_dir),
-                patch.object(runner, "LOCK_PATH", lock_path),
-                patch.object(runner, "FINGERPRINTS_PATH", fp_path),
-                patch.object(runner, "PERSONA_HISTORY_PATH", ph_path),
-                patch.object(runner, "SA_HISTORY_PATH", sa_hist),
-                patch.object(runner, "run_quick_repo_tests", return_value={"ok": True, "detail": "27 passed"}),
-                patch.object(runner, "run_script_anything_measure", return_value=fake_meas),
-            ):
-                rc = runner.main(["run", "--pass", "script-anything", "--no-agy", "--no-ab", "--dry-run"])
-                self.assertEqual(rc, 0)
-                day_files = list(runs_dir.glob("*/pass-script-anything.json"))
-                self.assertEqual(len(day_files), 1)
-                saved = json.loads(day_files[0].read_text(encoding="utf-8"))
-                self.assertEqual(saved["status"], "completed")
-                self.assertIn("sa_metrics", saved)
-                self.assertTrue(Path(saved["report_path"]).is_file())
 
     def test_run_git_sync_no_agy_dry_run_and_skipped_delta(self) -> None:
         from git_safety import GitSyncStatus
@@ -197,6 +169,64 @@ class TestRunner(unittest.TestCase):
                 self.assertEqual(rc_skip, 0)
                 saved_skip = json.loads(next(runs_dir.glob("*/pass-git-sync.json")).read_text(encoding="utf-8"))
                 self.assertEqual(saved_skip["status"], "skipped_delta")
+
+
+    def test_invoke_agy_unattended_flags_and_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "agy.log"
+            calls: list[list[str]] = []
+
+            def fake_run(cmd, **kwargs):
+                calls.append(cmd)
+                if len(calls) == 1:
+                    return type("P", (), {"returncode": 1, "stdout": "", "stderr": "rate limit"})()
+                out = json.dumps({"status": "SUCCESS", "response": '{"summary":"ok"}', "usage": {"total_tokens": 10}})
+                return type("P", (), {"returncode": 0, "stdout": out, "stderr": ""})()
+
+            with (
+                patch.object(runner.subprocess, "run", side_effect=fake_run),
+                patch.object(runner.time, "sleep"),
+            ):
+                res = runner.invoke_agy(
+                    prompt="test",
+                    active_paths=[Path(tmp)],
+                    timeout_s=60,
+                    log_path=log_path,
+                )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["attempts"], 2)
+            self.assertIn("--mode", calls[0])
+            self.assertEqual(calls[0][calls[0].index("--mode") + 1], runner.AGY_EXECUTION_MODE)
+            if runner.AGY_SKIP_PERMISSIONS:
+                self.assertIn("--dangerously-skip-permissions", calls[0])
+
+    def test_run_autonomous_no_agy_dry_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            bpath = tpath / "backlog.json"
+            with (
+                patch.object(runner, "RUNS_DIR", tpath / "runs"),
+                patch.object(runner, "REPORTS_DIR", tpath / "reports"),
+                patch.object(runner, "LOGS_DIR", tpath / "logs"),
+                patch.object(runner, "LOCK_PATH", tpath / "routine.lock"),
+                patch.object(runner, "BACKLOG_PATH", bpath),
+            ):
+                rc = runner.main(["run", "--pass", "autonomous", "--no-agy", "--dry-run"])
+                self.assertEqual(rc, 0)
+
+
+    def test_init_command_generates_config(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            ws = tpath / "workspace"
+            (ws / "alpha-app" / ".git").mkdir(parents=True)
+            cfg_path = tpath / "routine.config.json"
+            with patch.dict("os.environ", {"ROUTINE_CONFIG": str(cfg_path)}):
+                rc = runner.main(["init", "--projects-root", str(ws)])
+            self.assertEqual(rc, 0)
+            self.assertTrue(cfg_path.is_file())
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            self.assertIn("alpha-app", cfg["projects"])
 
 
 if __name__ == "__main__":

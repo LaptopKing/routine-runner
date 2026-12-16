@@ -22,7 +22,7 @@ class TestReports(unittest.TestCase):
     def test_normalize_and_format_findings(self) -> None:
         dict_f = normalize_finding(
             {
-                "project": "getmynews",
+                "project": "demo-web",
                 "area": "security",
                 "severity": "critical",
                 "journey": "/channels",
@@ -32,16 +32,16 @@ class TestReports(unittest.TestCase):
                 "status": "open",
             }
         )
-        self.assertEqual(dict_f["project"], "getmynews")
+        self.assertEqual(dict_f["project"], "demo-web")
         self.assertEqual(dict_f["severity"], "critical")
         one = format_finding_one_liner(dict_f)
         self.assertIn("[CRITICAL]", one)
-        self.assertIn("**getmynews**", one)
+        self.assertIn("**demo-web**", one)
         self.assertIn("/channels", one)
         self.assertIn("-> Fix: Blank dev defaults", one)
 
-        legacy = normalize_finding("getmynews COLD-LEAK: prefilled webhook input")
-        self.assertEqual(legacy["project"], "getmynews")
+        legacy = normalize_finding("demo-web: COLD-LEAK: prefilled webhook input")
+        self.assertEqual(legacy["project"], "demo-web")
         self.assertEqual(legacy["severity"], "high")
 
     def test_render_pass_report_and_daily_digest(self) -> None:
@@ -57,7 +57,7 @@ class TestReports(unittest.TestCase):
             "persona": {"name": "Morgan", "archetype": "cold_stranger", "tagline": "First-time Reddit clicker"},
             "summary": "Caught leaked /channels defaults and slow cold reader load.",
             "probes": {
-                "getmynews": {
+                "demo-web": {
                     "passed": 2,
                     "total": 4,
                     "checks": [
@@ -75,14 +75,14 @@ class TestReports(unittest.TestCase):
             },
             "findings": [
                 {
-                    "project": "getmynews",
+                    "project": "demo-web",
                     "area": "ux",
                     "severity": "low",
                     "evidence": "Minor contrast tweak",
                     "status": "open",
                 },
                 {
-                    "project": "getmynews",
+                    "project": "demo-web",
                     "area": "security",
                     "severity": "critical",
                     "journey": "/channels",
@@ -96,7 +96,7 @@ class TestReports(unittest.TestCase):
             "feature_and_logic_proposals": ["Add instant delivery mode or reword digest copy"],
             "followups": ["Rotate leaked dev webhook"],
             "repo_changes": {
-                "getmynews": {
+                "demo-web": {
                     "commits": [{"sha": "abc1234", "subject": "fix(reader): add skeleton fallback", "shortstat": "2 files"}]
                 }
             },
@@ -110,14 +110,14 @@ class TestReports(unittest.TestCase):
 
         digest_md = render_daily_digest_md("2026-12-09", [rec])
         self.assertIn("# Daily Builder Review Digest — 2026-12-09", digest_md)
-        self.assertIn("Pass 6 (17:30 Git Sync & Publish)", digest_md)
+        self.assertIn("Pass 5 (17:30 Git Sync & Publish)", digest_md)
         self.assertIn("abc1234", digest_md)
         self.assertIn("Add instant delivery mode", digest_md)
 
         git_sync_rec = {
             "date": "2026-12-09",
             "pass_key": "git-sync",
-            "pass_number": 6,
+            "pass_number": 5,
             "pass_title": "Git Sync & Publish (Uncommitted & Unpushed)",
             "status": "completed",
             "model": "gemini-pro-orchestrator-neon",

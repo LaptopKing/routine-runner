@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "routine-runner"
+version = "0.1.0"
+description = "Scheduled multi-pass Builder Review, Cold-Stranger E2E verification, and rotating Persona UX/UI/DX attack orchestrator."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = []
+
+[project.optional-dependencies]
+playwright = ["playwright>=1.40"]
+
+[project.scripts]
+routine-runner = "runner:main"

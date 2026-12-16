@@ -23,19 +23,17 @@ PERSONA_DECK: list[dict[str, Any]] = [
         ],
         "ux_attacks": [
             "Walk end-to-end flows with Tab/Shift+Tab/Enter only; flag unreachable filters, tabs, or hidden triggers.",
-            "Check Discord bot/command ergonomics for quick keyboard replies without hunting for UI buttons.",
+            "Check keyboard shortcuts and command ergonomics for quick replies without hunting for UI buttons.",
         ],
         "dx_attacks": [
             "Verify CLI `--help`, interactive prompts, and TUI renderers exit cleanly on Ctrl+C/q/EOF without leaving broken terminal state.",
         ],
-        "project_missions": {
-            "getmynews": "Tab through `/`, `/today`, and `/workbench`; check focus rings, `<main>`/`<h1>` landmarks, and icon-button ARIA names.",
-            "cephalo": "Tab through DeepWiki timeline/heatmap dashboard and inspect keyboard accessibility; test `cephalo` CLI flag completion/help clarity.",
-            "quadrel": "Tab through `landing/index.html` suggestion form and verify validation error announcements + focus order.",
-            "code-audit": "Verify `render.py` keyboard/flag discoverability (`--page`, `--filter`, `--cols`) and non-TTY piping.",
-            "code-performance": "Verify `render.py` proposal navigation (`--resolve`, `--page show`) and unambiguous CLI examples.",
-            "script-anything": "Verify `sa.py --help`, `batch`, and `run --hook` work cleanly non-interactively with clear exit codes.",
-            "code-legal": "Verify `scan.py --help` / missing args behavior and check non-interactive exit codes.",
+        "surface_missions": {
+            "web-ui": "Tab through primary routes; check focus rings, `<main>`/`<h1>` landmarks, and icon-button ARIA names.",
+            "cli-dx": "Verify `--help`, flag completion clarity, and clean exit on Ctrl+C/EOF.",
+            "tui-ux": "Verify keyboard navigation, flag discoverability, and non-TTY piping.",
+            "api-dx": "Verify OpenAPI/docs or status endpoints are navigable and self-describing.",
+            "default": "Verify all interactive controls are reachable and operable via keyboard alone.",
         },
     },
     {
@@ -44,7 +42,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
         "archetype": "mobile_commuter",
         "probe_mode": "mobile-3g",
         "tagline": "One thumb on a 375px phone screen over a slow, jittery connection.",
-        "bio": "Reads news and checks dashboards on a cramped commute; impatient with horizontal scroll, tiny hit targets, and silent loading stalls.",
+        "bio": "Reads content and checks dashboards on a cramped commute; impatient with horizontal scroll, tiny hit targets, and silent loading stalls.",
         "mindset": "Anything wider than 375px or stuck spinning without feedback makes me close the tab.",
         "ui_attacks": [
             "Test 375x812 viewport for horizontal overflow, clipped cards, overlapping sticky headers, and <44px touch targets.",
@@ -52,19 +50,17 @@ PERSONA_DECK: list[dict[str, Any]] = [
         ],
         "ux_attacks": [
             "Check whether long URLs, code blocks, or tables break mobile layout or bury primary actions below the fold.",
-            "Check readable summaries in Discord mobile client (concise embed fields, no wall-of-text overflow).",
+            "Check readable summaries in mobile clients (concise fields, no wall-of-text overflow).",
         ],
         "dx_attacks": [
-            "Check CLI latency on cold start (`cephalo search`, `quadrel.py --help`) and slow-network graceful timeouts.",
+            "Check CLI latency on cold start and slow-network graceful timeouts.",
         ],
-        "project_missions": {
-            "getmynews": "Inspect mobile `/`, `/today`, `/workbench` screenshots and DOM overflow; test delayed `/api/digest/dispatch` states.",
-            "cephalo": "Inspect DeepWiki dashboard at 375px mobile viewport (`dashboard_style.css`) for overflow or unreadable heatmaps.",
-            "quadrel": "Inspect `landing/index.html` mobile layout and suggestion submit UX on slow responses.",
-            "code-audit": "Test `render.py --cols 80` narrow output readability.",
-            "code-performance": "Test `render.py --cols 80` narrow output truncation and wrapping.",
-            "script-anything": "Test `sa.py` output byte/line caps (`--max-lines`, `--max-bytes`, `--max-chars`) so huge minified files never flood small screens.",
-            "code-legal": "Verify `leads.txt` line lengths and excerpt caps stay readable on narrow screens.",
+        "surface_missions": {
+            "web-ui": "Inspect 375x812 mobile screenshots and DOM overflow; test delayed API loading states.",
+            "cli-dx": "Test narrow 80-col output readability and slow-network timeout handling.",
+            "tui-ux": "Test `--cols 80` narrow output truncation and wrapping.",
+            "api-dx": "Verify bounded response sizes and graceful timeout/retry headers.",
+            "default": "Verify narrow-screen readability and graceful slow-network feedback.",
         },
     },
     {
@@ -86,14 +82,12 @@ PERSONA_DECK: list[dict[str, Any]] = [
         "dx_attacks": [
             "Audit error messages when required env vars, DBs, or optional dependencies are absent — should guide, not crash.",
         ],
-        "project_missions": {
-            "getmynews": "Land on `/` and `/workbench` as a brand-new user with zero subscriptions; evaluate clarity of first action.",
-            "cephalo": "Run `cephalo` with no args / `--help` / invalid flags; inspect DeepWiki empty-state UX.",
-            "quadrel": "Run `quadrel.py` with no args and test `landing` form submission feedback for first-time visitors.",
-            "code-audit": "Run `scan.py` and `render.py` with missing args or nonexistent paths; inspect onboarding clarity.",
-            "code-performance": "Run `scan.py` and `render.py` without `ast-grep`/`hyperfine`; evaluate helpfulness of fallback guidance.",
-            "script-anything": "Run `sa.py` with missing args and check `SKILL.md` / `README.md` clarity for a user running `sa` for the first time.",
-            "code-legal": "Run `scan.py` with missing args or nonexistent scope; inspect README/SKILL clarity for first-time users.",
+        "surface_missions": {
+            "web-ui": "Land on `/` as a brand-new user with empty state; evaluate clarity of the first action.",
+            "cli-dx": "Run with no args / `--help` / invalid flags; verify helpful guidance instead of raw tracebacks.",
+            "tui-ux": "Run with missing args or nonexistent paths; inspect onboarding clarity.",
+            "api-dx": "Verify missing-auth or bad-request responses explain what to fix.",
+            "default": "Verify zero-config first-run experience and clear error messages.",
         },
     },
     {
@@ -114,14 +108,12 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "Test `--json` / JSON outputs for stray log lines or print noise corrupting `jq` parsing.",
             "Verify nonzero exit codes on bad inputs/missing scopes and zero unintended writes in read-only runs.",
         ],
-        "project_missions": {
-            "getmynews": "Check `/api/health` and API error JSON consistency; verify Playwright/test commands work cleanly non-interactively.",
-            "cephalo": "Test `cephalo search \"...\" --json`, `cephalo profile --json`, and `cephalo status` for strict JSON purity on stdout.",
-            "quadrel": "Test `quadrel.py channels list`, `art catalog`, and dry-run commands for clean scriptable outputs and exit codes.",
-            "code-audit": "Verify `scan.py` prints ONLY `facts.json` path on stdout and sends diagnostics to stderr; verify exit code on invalid scope.",
-            "code-performance": "Verify `scan.py` and `render.py --resolve` stdout purity and CI exit code behavior.",
-            "script-anything": "Test `sa.py --json` stdout purity, `batch --steps` exit code propagation, and zero stray stderr noise on success.",
-            "code-legal": "Verify `scan.py` prints ONLY `facts.json` path on stdout and returns non-zero on invalid paths.",
+        "surface_missions": {
+            "web-ui": "Check `/api/health` and API error JSON consistency; verify E2E commands run non-interactively.",
+            "cli-dx": "Test `--json` stdout purity, stderr diagnostics, and non-zero exit codes on invalid inputs.",
+            "tui-ux": "Verify non-TTY output and CI exit code behavior.",
+            "api-dx": "Verify strict JSON Content-Type and deterministic HTTP status codes.",
+            "default": "Verify clean stdout/stderr separation and accurate exit codes.",
         },
     },
     {
@@ -140,16 +132,13 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "Submit whitespace-only inputs, oversized payloads, and duplicate entries; verify clear, friendly 4xx validation messages.",
         ],
         "dx_attacks": [
-            "Run scanners and CLIs against temp repos with spaces, Hungarian accents, empty files, and broken syntax.",
+            "Run CLIs and scanners against temp fixtures with spaces, accented filenames, empty files, and broken syntax.",
         ],
-        "project_missions": {
-            "getmynews": "Fuzz custom RSS URL inputs, topic search/filter boxes, and long headline rendering in `/today` & `/workbench`.",
-            "cephalo": "Test `cephalo search` with empty/quote-heavy/XSS/Unicode queries and DeepWiki dashboard HTML escaping.",
-            "quadrel": "Fuzz `POST /api/topic-suggestions` (empty, >1000 chars, malformed JSON, non-object JSON, `<script>` tags).",
-            "code-audit": "Scan fixture repo containing invalid UTF-8 bytes, syntax errors, and accented filenames.",
-            "code-performance": "Scan fixture repo containing empty files, broken syntax, and accented filenames.",
-            "script-anything": "Fuzz `sa.py search`, `outline`, `replace`, and `query` with binary NUL bytes, broken syntax, empty patterns, and Hungarian accents.",
-            "code-legal": "Fuzz `scan.py` with malformed `package.json`/`package-lock.json`, GPL/AGPL deps, and accented filenames.",
+        "surface_missions": {
+            "web-ui": "Fuzz form inputs, search/filter boxes, and long unbroken title rendering.",
+            "cli-dx": "Test commands with empty, quote-heavy, XSS, and Unicode arguments.",
+            "api-dx": "Fuzz endpoints with empty bodies, oversized payloads, malformed JSON, and `<script>` tags.",
+            "default": "Stress-test boundary inputs, HTML escaping, and whitespace-only payloads.",
         },
     },
     {
@@ -168,16 +157,13 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "Evaluate information density and scannability of primary reading views and dashboards.",
         ],
         "dx_attacks": [
-            "Check terminal table formatting (`render.py`, `cephalo` tables) for ragged borders, visual clutter, or ambiguous columns.",
+            "Check terminal table formatting for ragged borders, visual clutter, or ambiguous columns.",
         ],
-        "project_missions": {
-            "getmynews": "Visually inspect rendered screenshots of `/`, `/today`, `/workbench`, `/not-found` on desktop and mobile.",
-            "cephalo": "Visually inspect DeepWiki `dashboard_index.html` & `dashboard_style.css` screenshots for layout balance and contrast.",
-            "quadrel": "Visually inspect `landing/index.html` screenshots and check typography, spacing, and CTA contrast.",
-            "code-audit": "Inspect `render.py` overview & security pages for alignment and scannability.",
-            "code-performance": "Inspect `render.py` overview & proposals pages for clean tabular polish.",
-            "script-anything": "Review `benchmarks/SCOREBOARD.md` and `sa.py` plain-text output clarity and scannability.",
-            "code-legal": "Review `leads.txt` section hierarchy, severity tags, and readability.",
+        "surface_missions": {
+            "web-ui": "Visually inspect rendered screenshots on desktop and mobile for layout balance and contrast.",
+            "cli-dx": "Inspect terminal output tables and help text for alignment and scannability.",
+            "tui-ux": "Inspect overview and detail pages for clean tabular polish.",
+            "default": "Audit visual hierarchy, spacing rhythm, and contrast.",
         },
     },
     {
@@ -193,19 +179,15 @@ PERSONA_DECK: list[dict[str, Any]] = [
         ],
         "ux_attacks": [
             "Evaluate keyboard shortcuts, quick navigation between main views, and sensible smart defaults.",
-            "Check Discord bot commands (`quadrel` / `anvil`) for shorthand aliases and low-friction replies.",
         ],
         "dx_attacks": [
             "Inspect CLI subcommand ergonomics: short flags, sensible defaults, and batch/filter options.",
         ],
-        "project_missions": {
-            "getmynews": "Measure clicks from landing/briefing to adding/toggling a topic or filtering feeds; look for friction.",
-            "cephalo": "Evaluate CLI command ergonomics (`search`, `record`, `specialty`) for fast daily capture & recall.",
-            "quadrel": "Evaluate CLI & Discord bot workflow ergonomics for picking topics, inspecting episodes, and re-running stages.",
-            "code-audit": "Test `render.py --page` / `--filter` / `--n` pagination ergonomics for rapid triage.",
-            "code-performance": "Test `scan.py --files` targeted runs and `render.py --resolve` handoff speed.",
-            "script-anything": "Measure `sa.py batch` speed and test `sa` global launcher / `scaffold` ergonomics for rapid multi-step scripting.",
-            "code-legal": "Evaluate `scan.py` speed and whether common flags (`--json`, `--summary`) would improve daily triage.",
+        "surface_missions": {
+            "web-ui": "Measure clicks from landing to primary action or filtering; look for friction.",
+            "cli-dx": "Evaluate CLI command ergonomics, short flags, and sensible defaults for daily use.",
+            "tui-ux": "Test pagination and filtering ergonomics for rapid triage.",
+            "default": "Eliminate repetitive steps and add high-speed defaults.",
         },
     },
     {
@@ -225,14 +207,11 @@ PERSONA_DECK: list[dict[str, Any]] = [
         "dx_attacks": [
             "Check `.env.example` / credentials handling, file permissions, and daemon/server binding (`127.0.0.1` vs `0.0.0.0`) & CORS policies.",
         ],
-        "project_missions": {
-            "getmynews": "Inspect API error responses and client bundles/network logs for leaked internals or fragile auth cookie flags.",
-            "cephalo": "Verify `wiki serve` CORS/Origin guards and daemon `127.0.0.1` binding; verify no cloud leaks in local mode.",
-            "quadrel": "Inspect `landing_server.py` headers, body limits, and error JSON; verify `credentials/` & `.env` stay excluded.",
-            "code-audit": "Verify `scan.py` flags real secret/CORS risks cleanly without confusing error logs.",
-            "code-performance": "Verify cache files in `~/.cache/code-performance` do not leak sensitive code snippets unexpectedly.",
-            "script-anything": "Audit `sa.py run` (`DEVNULL` stdin, no `shell=True` by default), `replace` atomic temp permissions, and `.gitignore` filtering.",
-            "code-legal": "Verify `code-legal` itself has a `LICENSE` or clear ownership and doesn't leak code snippets outside `~/.cache/code-legal`.",
+        "surface_missions": {
+            "web-ui": "Inspect API error responses and network logs for leaked internals or fragile cookie flags.",
+            "api-dx": "Verify CORS/Origin guards, `127.0.0.1` binding, and structured error responses without stack traces.",
+            "cli-dx": "Verify secrets stay out of logs/caches and `.env.example` has zero real credentials.",
+            "default": "Audit for leaked internal paths, secrets, or unexpected outbound requests.",
         },
     },
     {
@@ -253,14 +232,11 @@ PERSONA_DECK: list[dict[str, Any]] = [
         "dx_attacks": [
             "Verify CLI/TUI outputs respect `NO_COLOR` / readable contrast and don't rely solely on color to convey pass/fail.",
         ],
-        "project_missions": {
-            "getmynews": "Probe `/`, `/today`, `/workbench` at 200% zoom + reduced motion; check text clipping & readable contrast.",
-            "cephalo": "Probe DeepWiki dashboard at 200% zoom + reduced motion; inspect heatmap legend & timeline card legibility.",
-            "quadrel": "Probe `landing/index.html` at 200% zoom; verify CTA buttons and form inputs stay unclipped.",
-            "code-audit": "Verify `render.py` uses clear text labels alongside ANSI colors and handles `NO_COLOR=1`.",
-            "code-performance": "Verify `render.py` uses clear text labels alongside colors and degrades cleanly when `NO_COLOR=1`.",
-            "script-anything": "Verify `sa.py` text output is plain, high-signal, and clear without relying on ANSI colors.",
-            "code-legal": "Verify `leads.txt` uses plain clear text labels without relying on color formatting.",
+        "surface_missions": {
+            "web-ui": "Probe primary routes at 200% zoom + reduced motion; check text clipping & readable contrast.",
+            "cli-dx": "Verify CLI output uses clear text labels alongside ANSI colors and respects `NO_COLOR=1`.",
+            "tui-ux": "Verify TUI renders cleanly with `NO_COLOR=1` and clear text status markers.",
+            "default": "Verify resilient reflow at 200% zoom and non-color-only status indicators.",
         },
     },
     {
@@ -278,16 +254,13 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "Verify graceful fallback banners instead of blank white screens or infinite spinners when services are down.",
         ],
         "dx_attacks": [
-            "Test CLIs with minimal `PATH` / unset optional tools (`ast-grep`, `semgrep`, `hyperfine`, `CHROME_BIN`) and missing `.env`.",
+            "Test CLIs with minimal `PATH` / unset optional tools and missing `.env`.",
         ],
-        "project_missions": {
-            "getmynews": "Check how UI routes & API handlers fail gracefully when Postgres/Redis are unavailable.",
-            "cephalo": "Test `cephalo` CLI & `wiki serve` when optional data dirs or daemon are absent/offline.",
-            "quadrel": "Test `quadrel.py` behavior when optional env vars (`QUADREL_YT_*`, Discord token) are missing.",
-            "code-audit": "Verify `scan.py` messaging when external scanners (`semgrep`, `gitleaks`, `osv-scanner`) are not installed.",
-            "code-performance": "Verify `scan.py` & `render.py` behavior when `ast-grep` / `hyperfine` are absent (like on this machine!).",
-            "script-anything": "Test `sa.py probe`, `install.py`, and `benchmarks/measure.py` with missing optional binaries (`rg`, `pytest`) to verify clean fallbacks.",
-            "code-legal": "Verify `scan.py` degrades cleanly when `pip-licenses`, `license-checker`, or `cargo-license` are missing.",
+        "surface_missions": {
+            "web-ui": "Check how UI routes fail gracefully when backing APIs or databases are unavailable.",
+            "cli-dx": "Test CLI when optional env vars, binaries, or data dirs are absent.",
+            "api-dx": "Verify health/readiness endpoints report missing dependencies cleanly.",
+            "default": "Verify graceful degradation and actionable setup messages when dependencies are missing.",
         },
     },
     {
@@ -295,7 +268,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
         "name": "Priya — The High-Volume Data Hoarder",
         "archetype": "high_volume",
         "probe_mode": "default",
-        "tagline": "Has 500 subscriptions, 10,000 memories, and huge monorepos; breaks naive pagination.",
+        "tagline": "Has 500 subscriptions, 10,000 items, and huge monorepos; breaks naive pagination.",
         "bio": "Uses systems at 10x scale; notices missing search/filters, unbounded lists, slow scroll, and truncation bugs.",
         "mindset": "Everything looks cute with 3 test items; show me 200 items and see what collapses.",
         "ui_attacks": [
@@ -305,16 +278,13 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "Look for missing bulk management, filter resets, or unbounded result dumps.",
         ],
         "dx_attacks": [
-            "Test `render.py` pagination (`--n`, `--rows`), `scan.py` caps (`MAX_LEADS`), and `cephalo` bounded recall limits.",
+            "Test pagination, result caps, and bounded recall/output limits on large inputs.",
         ],
-        "project_missions": {
-            "getmynews": "Test `/today` & `/workbench` with many topics/articles; inspect filtering, scroll, and feed list manageability.",
-            "cephalo": "Test DeepWiki timeline/heatmap with large `prompts.jsonl` and `cephalo search` result boundedness.",
-            "quadrel": "Inspect `episodes` listing, `topic_history` growth, and `review_queue.json` management at scale.",
-            "code-audit": "Test `render.py` pagination (`--page`, `--n`, `--rows`) and `--filter` behavior on large `facts.json`.",
-            "code-performance": "Test `render.py` pagination and `leads.txt` ranking clarity on large repos (`getmynews`, `quadrel`).",
-            "script-anything": "Test `sa.py scan`, `search`, and `outline` caps (`--max-files`, `--max-matches`, `--max-items`) on large repos like `getmynews`.",
-            "code-legal": "Verify `scan.py` caps (`hits >= 200`, `dep_risks[:50]`) handle huge lockfiles like `getmynews` cleanly.",
+        "surface_missions": {
+            "web-ui": "Test list views with many items; inspect filtering, scroll, and pagination.",
+            "cli-dx": "Verify bounded output limits and pagination flags on large datasets.",
+            "api-dx": "Verify pagination parameters and bounded response payloads.",
+            "default": "Verify performance and pagination at 10x normal data volume.",
         },
     },
     {
@@ -326,22 +296,18 @@ PERSONA_DECK: list[dict[str, Any]] = [
         "bio": "Encounters stale session tokens, outdated URLs, leftover cache files, and partial migration states.",
         "mindset": "Old bookmarks and expired sessions shouldn't trap me in a redirect loop or broken state.",
         "ui_attacks": [
-            "Test expired/invalid session cookies and stale deep links (`/unknown-route`, `/today?topic=deleted`).",
+            "Test expired/invalid session cookies and stale deep links (`/unknown-route`).",
         ],
         "ux_attacks": [
             "Verify clear re-login prompts, recoverable 404s, and state refresh controls.",
         ],
         "dx_attacks": [
-            "Verify cache directories (`~/.cache/code-audit`, `~/.cache/code-performance`), lockfiles, and resume commands recover from stale state.",
+            "Verify cache directories, lockfiles, and resume commands recover from stale state.",
         ],
-        "project_missions": {
-            "getmynews": "Test expired/unauthenticated `/today` & `/workbench` access and `/not-found` recovery links.",
-            "cephalo": "Test `cephalo task resume` / stale `docs/wiki` cache refresh & schema tolerance in JSONL readers.",
-            "quadrel": "Test resuming partial episode directories and re-running idempotent stages cleanly.",
-            "code-audit": "Verify `--history` / cached `facts.json` handling if repo files moved or changed since scan.",
-            "code-performance": "Verify `render.py` handling of stale or missing `facts.json` / `proposals.json`.",
-            "script-anything": "Test `sa.py install.py` over existing symlinks/hooks and `replace --backup` leftover behavior.",
-            "code-legal": "Verify `~/.cache/code-legal` refreshes cleanly when repo files or lockfiles change.",
+        "surface_missions": {
+            "web-ui": "Test expired/unauthenticated access and `/not-found` recovery links.",
+            "cli-dx": "Verify stale cache/lockfile recovery and schema tolerance in state readers.",
+            "default": "Verify graceful recovery from stale caches, expired sessions, and old state files.",
         },
     },
     {
@@ -349,26 +315,22 @@ PERSONA_DECK: list[dict[str, Any]] = [
         "name": "Lukas — The Busy Solo Operator",
         "archetype": "solo_operator",
         "probe_mode": "default",
-        "tagline": "Checks Discord from his phone once a day; needs 10-second status clarity and safe undo.",
-        "bio": "Runs these projects solo alongside day-to-day work; relies on concise Discord alerts, clear diffs, and reversible changes.",
+        "tagline": "Checks status from his phone once a day; needs 10-second clarity and safe undo.",
+        "bio": "Runs these projects solo alongside day-to-day work; relies on concise alerts, clear diffs, and reversible changes.",
         "mindset": "Show me what broke, what you verified, and what you changed in 5 bullets — don't make me dig.",
         "ui_attacks": [
             "Check status dashboards and summary views for actionable next-step clarity.",
         ],
         "ux_attacks": [
-            "Audit Discord messages/embeds, confirmation prompts, and operator controls for signal-to-noise ratio.",
+            "Audit notifications, confirmation prompts, and operator controls for signal-to-noise ratio.",
         ],
         "dx_attacks": [
             "Check whether commands support `--dry-run`, clear diff/status summaries, and safe rollback/undo paths.",
         ],
-        "project_missions": {
-            "getmynews": "Review admin/workbench status UX and operator error visibility for feed/worker failures.",
-            "cephalo": "Review `cephalo status`, `digest`, and `doctor` ergonomics for fast daily operator health checks.",
-            "quadrel": "Review `quadrel` Discord topic slate & bot feedback clarity, plus `--dry-run` safety on YouTube/production commands.",
-            "code-audit": "Review `render.py` overview page signal-to-noise for busy solo devs.",
-            "code-performance": "Review `render.py` overview & proposal gain summaries for fast decision making.",
-            "script-anything": "Review `--quiet-ok`, `--dry-run`, and `benchmarks/SCOREBOARD.md` clarity for quick daily ROI review.",
-            "code-legal": "Review `leads.txt` summary clarity for quick daily license/privacy triage.",
+        "surface_missions": {
+            "web-ui": "Review admin/status UX and operator error visibility.",
+            "cli-dx": "Review `status`, `doctor`, and `--dry-run` ergonomics for fast daily checks.",
+            "default": "Improve signal-to-noise ratio and safe `--dry-run` / rollback paths.",
         },
     },
     {
@@ -386,16 +348,13 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "Verify actionable API error bodies (`{error: ...}`) instead of HTML error pages or empty bodies.",
         ],
         "dx_attacks": [
-            "Probe HTTP endpoints (`quadrel` landing, `cephalo` daemon/wiki, `getmynews` APIs) with GET/POST/OPTIONS mismatches and invalid JSON.",
+            "Probe HTTP endpoints with GET/POST/OPTIONS mismatches and invalid JSON.",
         ],
-        "project_missions": {
-            "getmynews": "Inspect API routes for input validation consistency and structured JSON error handling.",
-            "cephalo": "Probe DeepWiki `/api/timeline`, `/api/heatmap`, `/api/record` & Rust daemon `/health`/`/ingest` edge cases.",
-            "quadrel": "Probe `POST /api/topic-suggestions` with wrong method (`PUT`/`DELETE`), missing `Content-Length`, invalid JSON, oversized payload.",
-            "code-audit": "Probe `scan.py` & `render.py` with malformed JSON inputs and unexpected flags.",
-            "code-performance": "Probe `render.py` with malformed `facts.json` or non-numeric `--resolve` inputs.",
-            "script-anything": "Probe `sa.py batch --steps`, `query` on broken JSON/TOML, and `run --hook` with malformed stdin JSON.",
-            "code-legal": "Probe `scan.py` against broken `package.json`/`package-lock.json` and unreadable files.",
+        "surface_missions": {
+            "web-ui": "Inspect frontend error handling when API routes return 4xx/5xx JSON.",
+            "api-dx": "Probe endpoints with wrong HTTP methods, invalid JSON, and oversized payloads.",
+            "cli-dx": "Probe CLI with malformed config/JSON inputs and unexpected flags.",
+            "default": "Ensure invalid inputs return structured 4xx errors, never 500s or crashes.",
         },
     },
     {
@@ -415,41 +374,35 @@ PERSONA_DECK: list[dict[str, Any]] = [
         "dx_attacks": [
             "Run CLIs with `COLUMNS=80 NO_COLOR=1 TERM=dumb` and inspect formatting, truncation, and raw ANSI escape leaks.",
         ],
-        "project_missions": {
-            "getmynews": "Verify narrow container/code/URL wrapping in UI cards and E2E terminal logs.",
-            "cephalo": "Run `cephalo search`, `specialty list`, and `status` under `COLUMNS=80 NO_COLOR=1`.",
-            "quadrel": "Run `quadrel.py --help`, `channels list`, `art catalog` under `COLUMNS=80 NO_COLOR=1`.",
-            "code-audit": "Run `render.py --cols 80` across all pages and verify strict <=80 width and clean alignment.",
-            "code-performance": "Run `render.py --cols 80` across all pages and verify strict <=80 width.",
-            "script-anything": "Run `sa.py` plain-text commands at 80 columns and `TERM=dumb` to verify bounded readable lines.",
-            "code-legal": "Inspect `leads.txt` line widths and wrapping at 80 columns.",
+        "surface_missions": {
+            "web-ui": "Verify narrow container/code/URL wrapping in UI cards.",
+            "cli-dx": "Run primary commands under `COLUMNS=80 NO_COLOR=1 TERM=dumb` and verify clean alignment.",
+            "tui-ux": "Verify `--cols 80` output stays strictly <=80 columns.",
+            "default": "Verify 80-column terminal readability and zero raw ANSI leaks under NO_COLOR=1.",
         },
     },
     {
-        "id": "multilingual-hungarian-unicode",
-        "name": "Eszter — The Multilingual & Hungarian Unicode User",
+        "id": "multilingual-international-unicode",
+        "name": "Eszter — The Multilingual & Unicode User",
         "archetype": "i18n_user",
         "probe_mode": "unicode",
-        "tagline": "Tests accented characters (ő, ű, é, á), mixed languages, and Unicode file/topic names.",
-        "bio": "Uses Hungarian & international content across news feeds, memories, video titles, and codebases.",
+        "tagline": "Tests accented characters, CJK, emoji, and Unicode file/topic names.",
+        "bio": "Uses international content across feeds, search queries, titles, and codebases.",
         "mindset": "Mojibake, dropped accents, or `UnicodeEncodeError` in 2026 is an instant bug.",
         "ui_attacks": [
-            "Check font rendering of `ő`/`ű`/`é`/`á` and CJK/emoji characters across web cards and dashboards.",
+            "Check font rendering of accented Latin, CJK, and emoji characters across web cards and dashboards.",
         ],
         "ux_attacks": [
-            "Verify search, slugs, and Discord notifications preserve accented Unicode cleanly without mangling.",
+            "Verify search, slugs, and notifications preserve Unicode cleanly without mangling.",
         ],
         "dx_attacks": [
-            "Test UTF-8 encoding in file reads/writes, subprocess calls, and JSON outputs (`ensure_ascii=False` vs escaped).",
+            "Test UTF-8 encoding in file reads/writes, subprocess calls, and JSON outputs (`ensure_ascii=False`).",
         ],
-        "project_missions": {
-            "getmynews": "Verify international/accented feed titles, search filters, and language selector UX.",
-            "cephalo": "Test `cephalo search` & DeepWiki timeline with Hungarian/accented queries (`Árvíztűrő tükörfúrógép`).",
-            "quadrel": "Test `POST /api/topic-suggestions` and slug/title handling with accented Unicode strings.",
-            "code-audit": "Test scanning files with Unicode names and non-ASCII string literals.",
-            "code-performance": "Test scanning files with Unicode names and verifying `leads.txt` UTF-8 output.",
-            "script-anything": "Test `sa.py search`, `slice`, `outline`, and `replace` on accented filenames (`árvíz.py`) and UTF-8 JSON output.",
-            "code-legal": "Test `scan.py` on accented filenames (`árvíz.py`) and UTF-8 source files.",
+        "surface_missions": {
+            "web-ui": "Verify international/accented titles, search filters, and emoji rendering.",
+            "cli-dx": "Test CLI search/input/output with accented Unicode and non-ASCII filenames.",
+            "api-dx": "Test JSON API endpoints with UTF-8 payloads and `ensure_ascii=False`.",
+            "default": "Verify end-to-end UTF-8 handling without mojibake or encoding errors.",
         },
     },
     {
@@ -462,7 +415,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
         "mindset": "If clicking Submit twice creates two records or freezes the button forever, I found a real bug.",
         "ui_attacks": [
             "Double-click interactive toggles/buttons in Playwright; verify disabled/in-flight guards and zero uncaught errors.",
-            "Navigate forward and hit browser Back/Reload; verify URL params and React state stay coherent.",
+            "Navigate forward and hit browser Back/Reload; verify URL params and UI state stay coherent.",
         ],
         "ux_attacks": [
             "Check whether form submits lock during flight and re-enable cleanly on error.",
@@ -470,14 +423,10 @@ PERSONA_DECK: list[dict[str, Any]] = [
         "dx_attacks": [
             "Verify idempotency and lock handling on repeated CLI runs or interrupted pipelines.",
         ],
-        "project_missions": {
-            "getmynews": "Rapidly toggle filters/tabs and test browser Back/Reload between `/`, `/today`, and `/workbench`.",
-            "cephalo": "Test rapid tab switching/search input bursts in DeepWiki dashboard and concurrent safe locks.",
-            "quadrel": "Double-click submit on `landing/index.html` and check in-flight button disabling & duplicate prevention.",
-            "code-audit": "Run repeated `scan.py` invocations and verify deterministic idempotent cache writes.",
-            "code-performance": "Run repeated `scan.py` invocations and verify deterministic idempotent cache writes.",
-            "script-anything": "Run `hook-install` twice for idempotency and verify `replace` atomic sibling temp cleanup.",
-            "code-legal": "Run `scan.py` twice on the same scope to confirm deterministic idempotent cache output.",
+        "surface_missions": {
+            "web-ui": "Rapidly toggle filters/tabs and test browser Back/Reload; check double-submit guards.",
+            "cli-dx": "Run repeated invocations and verify idempotent writes and safe lock handling.",
+            "default": "Verify idempotency and in-flight guards against rapid repeated actions.",
         },
     },
     {
@@ -485,7 +434,7 @@ PERSONA_DECK: list[dict[str, Any]] = [
         "name": "Hannah — The Clean-Room Docs & Contract Verifier",
         "archetype": "clean_room",
         "probe_mode": "default",
-        "tagline": "Follows README, SKILL.md, and `--help` word-for-word to catch stale docs and broken flags.",
+        "tagline": "Follows README, docs, and `--help` word-for-word to catch stale docs and broken flags.",
         "bio": "Treats documentation and CLI flags as a binding contract; flags drift between docs and reality.",
         "mindset": "If the README says `--foo` works and the CLI throws unrecognized arguments, that's a DX bug.",
         "ui_attacks": [
@@ -495,16 +444,12 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "Check navigation links, footer links, and 404 recovery links for dead ends.",
         ],
         "dx_attacks": [
-            "Cross-check every command and flag advertised in `README.md` / `SKILL.md` against actual `--help` / parser behavior.",
+            "Cross-check every command and flag advertised in `README.md` against actual `--help` / parser behavior.",
         ],
-        "project_missions": {
-            "getmynews": "Verify navigation links, `/not-found` recovery links, and `package.json` scripts accuracy.",
-            "cephalo": "Cross-check `cephalo --help` subcommands against `README.md` / `AGENTS.md` instructions.",
-            "quadrel": "Cross-check `quadrel.py --help` subcommands and `landing/index.html` links/copy.",
-            "code-audit": "Verify every flag in `SKILL.md` / `README.md` works identically in `scan.py` & `render.py`.",
-            "code-performance": "Verify every flag in `SKILL.md` / `README.md` works identically in `scan.py` & `render.py`.",
-            "script-anything": "Cross-check every command and flag in `SKILL.md` & `README.md` against `sa.py --help` and check no banned slop words.",
-            "code-legal": "Cross-check `README.md` & `SKILL.md` usage instructions against `scripts/scan.py` behavior.",
+        "surface_missions": {
+            "web-ui": "Verify navigation links, `/not-found` recovery links, and UI copy accuracy.",
+            "cli-dx": "Cross-check `--help` subcommands and flags against `README.md` verbatim.",
+            "default": "Verify documentation matches actual implemented behavior and flags.",
         },
     },
     {
@@ -520,19 +465,15 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "Flag competing primary CTAs, walls of boilerplate, or unreadable tiny muted text.",
         ],
         "ux_attacks": [
-            "Check scannability of news briefings, memory timelines, and topic slates.",
+            "Check scannability of primary views, timelines, and status summaries.",
         ],
         "dx_attacks": [
-            "Check summary-first output in CLI overview pages (`render.py`, `cephalo status`) — verdict first, details second.",
+            "Check summary-first output in CLI overview pages — verdict first, details second.",
         ],
-        "project_missions": {
-            "getmynews": "Evaluate above-the-fold clarity on `/` and Smart Brevity scannability on `/today`.",
-            "cephalo": "Evaluate DeepWiki dashboard & `cephalo status` summary-first hierarchy.",
-            "quadrel": "Evaluate `landing/index.html` 5-second value pitch and Discord topic slate scannability.",
-            "code-audit": "Evaluate `render.py --page overview` clarity for immediate triage.",
-            "code-performance": "Evaluate `render.py --page overview` clarity for immediate bottleneck prioritization.",
-            "script-anything": "Evaluate `SKILL.md` trigger clarity and `benchmarks/SCOREBOARD.md` executive summary scannability.",
-            "code-legal": "Evaluate `leads.txt` top summary scannability for quick compliance review.",
+        "surface_missions": {
+            "web-ui": "Evaluate above-the-fold clarity and scannability on `/` and primary views.",
+            "cli-dx": "Evaluate `status` / `overview` summary-first hierarchy.",
+            "default": "Ensure the core value proposition is obvious within 5 seconds.",
         },
     },
     {
@@ -550,16 +491,37 @@ PERSONA_DECK: list[dict[str, Any]] = [
             "Verify clear offline/retry messages instead of silent hangs or unhandled promise rejections.",
         ],
         "dx_attacks": [
-            "Verify offline-first CLIs (`cephalo`, `code-audit`, `code-performance`) never block on network calls unless explicitly requested.",
+            "Verify offline-first CLIs never block on network calls unless explicitly requested.",
         ],
-        "project_missions": {
-            "getmynews": "Simulate API/network failure on `/today` & `/workbench` in Playwright; verify zero unhandled crashes & helpful retry UI.",
-            "cephalo": "Verify `cephalo search`, `record`, and `wiki serve` operate 100% locally offline with zero external CDN dependencies.",
-            "quadrel": "Verify `landing/index.html` and offline unit/CLI commands work without external network access.",
-            "code-audit": "Verify `scan.py --no-tools` and `render.py` run cleanly offline.",
-            "code-performance": "Verify `scan.py` and `render.py` run cleanly offline.",
-            "script-anything": "Verify `sa.py`, `install.py`, and `benchmarks/measure.py` run 100% offline with Python stdlib only.",
-            "code-legal": "Verify `scan.py` runs 100% offline without external network calls.",
+        "surface_missions": {
+            "web-ui": "Simulate external/network failure in Playwright; verify zero crashes & helpful retry UI.",
+            "cli-dx": "Verify offline-first commands run cleanly without network access.",
+            "default": "Verify graceful offline degradation and zero blocking external dependencies.",
+        },
+    },
+    {
+        "id": "ten-second-curious-visitor",
+        "name": "Vera — The 10-Second Curious Visitor",
+        "archetype": "desirability_first_impression",
+        "probe_mode": "default",
+        "tagline": "Decides in 10 seconds whether a project feels exciting, trustworthy, and worth trying right now.",
+        "bio": "Discovered the project via a link or GitHub README; skims the hero, screenshots, and first command before deciding to try it or bounce.",
+        "mindset": "If I don't feel an immediate 'ooh, I want to try this' spark in 10 seconds, I close the tab.",
+        "ui_attacks": [
+            "Audit above-the-fold visual hierarchy, typography, contrast, and whether the UI looks crafted rather than generic.",
+            "Flag bland empty states, placeholder copy, or dead-looking landing pages that fail to show the product's magic.",
+        ],
+        "ux_attacks": [
+            "Test whether a stranger can experience the core 'aha!' moment in <10 seconds without signing up or reading docs.",
+            "Check if interactive controls invite exploration (live previews, instant switching, sample data).",
+        ],
+        "dx_attacks": [
+            "Inspect README.md for a 1-command copy-pasteable quickstart and a real, scannable sample output or visual demo.",
+        ],
+        "surface_missions": {
+            "web-ui": "Land on `/` and primary views: does the visual craft and interactivity make you want to use it?",
+            "cli-dx": "Run `--help` / quickstart and read README: does it show concrete value in 10 seconds?",
+            "default": "Evaluate 10-second first-impression magnetism and time-to-aha.",
         },
     },
 ]
@@ -608,7 +570,6 @@ def select_daily_persona(
         if pid in PERSONAS_BY_ID:
             return dict(PERSONAS_BY_ID[pid])
 
-    # Determine used IDs in the current cycle
     deck_size = len(PERSONA_DECK)
     used_in_cycle: set[str] = set()
     cycle_tail = history[-(len(history) % deck_size):] if (len(history) % deck_size) != 0 else []
@@ -682,7 +643,11 @@ def get_recent_persona_history(state_path: Path, limit: int = 5, exclude_date: s
     return items[-limit:]
 
 
-def format_persona_brief(persona: dict[str, Any], recent_history: list[dict[str, Any]]) -> str:
+def format_persona_brief(
+    persona: dict[str, Any],
+    recent_history: list[dict[str, Any]],
+    active_projects: dict[str, Any] | None = None,
+) -> str:
     """Format a structured Persona attack briefing for the Pass 4 agent prompt."""
     lines = [
         f"## Today's Attack Persona: {persona['name']} (`{persona['id']}`)",
@@ -697,16 +662,24 @@ def format_persona_brief(persona: dict[str, Any], recent_history: list[dict[str,
         "- **DX Attacks:** " + " | ".join(persona["dx_attacks"]),
         "",
         "### Builder Review Audit Rubric",
-        "- **1. Cold-Stranger & Default Leaks:** Check fresh incognito state (`/channels`, settings, `.env`/storage) for prefilled webhooks, chat IDs, tokens, or auto-enabled toggles.",
-        "- **2. Real TTFC Latency & Stuck States:** Measure time-to-first-content from homepage CTAs; catch >5s spinners, empty screens without curated fallback, and missing skeletons.",
-        "- **3. Core Promise & Output Quality:** Inspect actual generated output (e.g., real article summaries vs cut-off headlines, duplicate stories across groups, off-topic items).",
-        "- **4. Business Logic & Edge Cases:** Stress-test real data flows (dedup similarity, schedule matching, CLI flags, schema/type validation, token/precision telemetry).",
-        "- **5. Claims vs Reality Alignment:** Compare README/landing/Reddit copy promises against actual UI/API capabilities and flag misleading wording or missing options.",
+        "- **1. Cold-Stranger & Default Leaks:** Check fresh incognito state (settings, `.env`/storage) for prefilled webhooks, tokens, or auto-enabled toggles.",
+        "- **2. Real TTFC Latency & Stuck States:** Measure time-to-first-content from homepage CTAs; catch >5s spinners, empty screens without fallback, and missing skeletons.",
+        "- **3. Core Promise & Output Quality:** Inspect actual generated output for completeness, deduplication, and relevance.",
+        "- **4. Business Logic & Edge Cases:** Stress-test real data flows, CLI flags, schema/type validation, and edge-case inputs.",
+        "- **5. Claims vs Reality Alignment:** Compare README/landing copy promises against actual UI/API capabilities and flag misleading wording.",
         "",
-        "### Per-Project Surface Missions",
+        "### Surface Missions",
     ]
-    for proj, mission in persona["project_missions"].items():
-        lines.append(f"- **{proj}:** {mission}")
+    missions = persona.get("surface_missions") or {}
+    if active_projects:
+        for proj_name, spec in active_projects.items():
+            surfaces = getattr(spec, "surfaces", ()) or ()
+            matched = [missions[s] for s in surfaces if s in missions]
+            mission_text = matched[0] if matched else missions.get("default", "Audit primary user journeys.")
+            lines.append(f"- **{proj_name}** (`{', '.join(surfaces) or 'default'}`): {mission_text}")
+    else:
+        for surface, mission in missions.items():
+            lines.append(f"- **{surface}:** {mission}")
 
     if recent_history:
         lines.append("")

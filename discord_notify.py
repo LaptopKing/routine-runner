@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from config import ANVIL_ENV_PATH, ENV_PATH, PASS_SPECS, PRIORITY_PROJECTS, load_dotenv_file
+from config import ENV_PATH, PASS_SPECS, get_configured_projects, load_dotenv_file
 from reports import format_finding_one_liner
 
 DISCORD_API_BASE = "https://discord.com/api/v10"
@@ -35,25 +35,22 @@ class DiscordConfig:
 
 
 def resolve_discord_config() -> DiscordConfig:
-    """Resolve Discord credentials from environment, routine-runner/.env, or anvil/.env."""
+    """Resolve Discord credentials from environment, .env, or ROUTINE_ENV_FILE."""
     local_env = load_dotenv_file(ENV_PATH)
-    anvil_env = load_dotenv_file(ANVIL_ENV_PATH)
+    extra_env_path = os.environ.get("ROUTINE_ENV_FILE", "").strip()
+    extra_env = load_dotenv_file(Path(extra_env_path).expanduser()) if extra_env_path else {}
 
     def _get(key: str) -> str:
-        return (os.environ.get(key) or local_env.get(key) or "").strip()
+        return (os.environ.get(key) or local_env.get(key) or extra_env.get(key) or "").strip()
 
     webhook = _get("ROUTINE_DISCORD_WEBHOOK_URL")
     if webhook:
         return DiscordConfig(mode="webhook", webhook_url=webhook, source="ROUTINE_DISCORD_WEBHOOK_URL")
 
-    bot_token = _get("ROUTINE_DISCORD_BOT_TOKEN") or _get("DISCORD_BOT_TOKEN") or anvil_env.get("DISCORD_BOT_TOKEN", "").strip()
-    channel_id = (
-        _get("ROUTINE_DISCORD_CHANNEL_ID")
-        or _get("WORK_LOG_CHANNEL_ID")
-        or anvil_env.get("WORK_LOG_CHANNEL_ID", "").strip()
-    )
+    bot_token = _get("ROUTINE_DISCORD_BOT_TOKEN") or _get("DISCORD_BOT_TOKEN")
+    channel_id = _get("ROUTINE_DISCORD_CHANNEL_ID") or _get("DISCORD_CHANNEL_ID")
     if bot_token and channel_id:
-        src = "routine-runner/.env" if (_get("ROUTINE_DISCORD_BOT_TOKEN") or _get("ROUTINE_DISCORD_CHANNEL_ID")) else "anvil/.env (#work-log)"
+        src = ".env" if (local_env.get("ROUTINE_DISCORD_BOT_TOKEN") or local_env.get("ROUTINE_DISCORD_CHANNEL_ID") or local_env.get("DISCORD_BOT_TOKEN")) else "env"
         return DiscordConfig(mode="bot", bot_token=bot_token, channel_id=channel_id, source=src)
 
     return DiscordConfig(mode="none", source="unconfigured")
@@ -246,6 +243,8 @@ def _human_model_name(model_id: str) -> str:
         "gemini-pro-orchestrator-neon": "Orchestrator (Neon)",
         "gemini-pro-orchestrator": "Orchestrator (Carbon)",
         "gemini-pro-orchestrator-argon": "Orchestrator (Argon)",
+        "gemini-4-neon-high": "Gemini 4 Neon (High)",
+        "gemini-4-neon-medium": "Gemini 4 Neon (Medium)",
     }
     return mapping.get(model_id, model_id or "Orchestrator (Neon)")
 
@@ -312,40 +311,6 @@ def build_pass_embed(run_record: dict[str, Any]) -> dict[str, Any]:
             }
         )
 
-    sa_metrics = run_record.get("sa_metrics")
-    if isinstance(sa_metrics, dict) and sa_metrics.get("before"):
-        b_det = sa_metrics.get("before") or {}
-        a_det = sa_metrics.get("after") or b_det
-        b_tok = (b_det.get("tokens") or {}).get("context_token_savings_pct", 0.0)
-        a_tok = (a_det.get("tokens") or {}).get("context_token_savings_pct", 0.0)
-        b_spd = (b_det.get("time") or {}).get("batch_speedup_x", 0.0)
-        a_spd = (a_det.get("time") or {}).get("batch_speedup_x", 0.0)
-        b_pr = b_det.get("precision") or {}
-        a_pr = a_det.get("precision") or {}
-        sa_lines = [
-            f"• **Context Tokens Saved:** `{b_tok}%` → `{a_tok}%`",
-            f"• **Batch Speedup (4-step):** `{b_spd}x` → `{a_spd}x` (`{(a_det.get('time') or {}).get('sa_batch_ms', 0)} ms`)",
-            f"• **Precision / Recall / F1:** `{b_pr.get('f1_pct', 0)}%` → `{a_pr.get('f1_pct', 0)}%` "
-            f"(P `{a_pr.get('precision_pct', 0)}%`, R `{a_pr.get('recall_pct', 0)}%`)",
-        ]
-        ab_after = sa_metrics.get("ab_after") or sa_metrics.get("ab_before")
-        if isinstance(ab_after, dict) and ab_after.get("aggregate"):
-            agg = ab_after["aggregate"]
-            sa_lines.append(
-                f"• **Live A/B ({agg.get('tasks_run', 0)} tasks):** "
-                f"Tokens `{agg.get('token_delta_pct', 0):+.1f}%` | "
-                f"Time `{agg.get('time_delta_pct', 0):+.1f}%` | "
-                f"Turns `{agg.get('turns_delta', 0):+d}` | "
-                f"Grade `{agg.get('baseline_precision_pct', 0)}%` → `{agg.get('sa_precision_pct', 0)}%`"
-            )
-        fields.append(
-            {
-                "name": "📊 Token / Time / Precision Scoreboard",
-                "value": "\n".join(sa_lines),
-                "inline": False,
-            }
-        )
-
     # Project scoreboard (E2E probes or static scans + delta skip status)
     scoreboard_lines: list[str] = []
     probes = run_record.get("probes") or {}
@@ -381,8 +346,11 @@ def build_pass_embed(run_record: dict[str, Any]) -> dict[str, Any]:
                 }
             )
     if not (isinstance(git_sync, dict) and git_sync.get("before")):
-      for proj_name in PRIORITY_PROJECTS:
-        star = "★ " if PRIORITY_PROJECTS[proj_name].special_focus else ""
+      configured = get_configured_projects()
+      ordered_names = list(dict.fromkeys([*skipped.keys(), *probes.keys(), *scans.keys()]))
+      for proj_name in ordered_names:
+        spec = configured.get(proj_name)
+        star = "★ " if (spec and spec.special_focus) else ""
         if proj_name in skipped:
             scoreboard_lines.append(f"⏭️ **{star}{proj_name}**: skipped ({skipped[proj_name]})")
         elif proj_name in probes:
@@ -473,16 +441,19 @@ def build_pass_embed(run_record: dict[str, Any]) -> dict[str, Any]:
 
 
 def build_daily_rollup_embed(date_str: str, pass_records: list[dict[str, Any]]) -> dict[str, Any]:
-    """Build the 18:00 zero-token consolidated daily summary embed across all 6 passes."""
+    """Build the 18:00 zero-token consolidated daily summary embed across all 5 passes."""
     by_key = {str(r.get("pass_key")): r for r in pass_records}
     expected_order = [
         ("audit", "Pass 1 (02:00 Security & Maintenance)"),
         ("perf", "Pass 2 (06:00 Performance & Resource)"),
         ("legal", "Pass 3 (10:00 Legal & Compliance)"),
         ("persona-e2e", "Pass 4 (14:00 Persona E2E Attack)"),
-        ("script-anything", "Pass 5 (16:00 ScriptAnything Measure -> Improve -> Re-measure)"),
-        ("git-sync", "Pass 6 (17:30 Git Sync & Publish)"),
+        ("git-sync", "Pass 5 (17:30 Git Sync & Publish)"),
     ]
+    if "autonomous" in by_key:
+        expected_order.append(("autonomous", "Pass 6 (Daemon Autonomous Backlog)"))
+    if "product" in by_key:
+        expected_order.append(("product", "Pass 7 (12:00 Product Usefulness Builder)"))
 
     pass_lines: list[str] = []
     commit_lines: list[str] = []
@@ -556,7 +527,7 @@ def build_daily_rollup_embed(date_str: str, pass_records: list[dict[str, Any]]) 
     return sanitize_embed(
         {
             "title": header,
-            "description": "End-of-day consolidated summary across all 7 priority projects (`cephalo`, `getmynews`, `quadrel`, `code-audit`, `code-performance`, `code-legal`, `script-anything`).",
+            "description": "End-of-day consolidated summary across active repositories.",
             "color": color,
             "fields": fields,
             "footer": {
