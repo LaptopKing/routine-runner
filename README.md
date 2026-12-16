@@ -17,11 +17,12 @@ OS-scheduled multi-pass Builder Review, Cold-Stranger E2E verification, ScriptAn
 3. `10:00` — `routine-pass@legal.timer` (`code-legal` + compliance audit, delta-aware)
 4. `14:00` — `routine-pass@persona-e2e.timer` (Real-world E2E + daily rotating adversarial Persona UI/UX/DX attack)
 5. `16:00` — `routine-pass@script-anything.timer` (ScriptAnything Measure -> Improve -> Re-measure loop with Token, Time & Precision tracking)
-6. `18:00` — `routine-daily-digest.timer` (0-token consolidated end-of-day Discord `#work-log` summary)
+6. `17:30` — `routine-pass@git-sync.timer` (Git Sync & Publish: AI triage of uncommitted & unpushed changes across 8 repos)
+7. `18:00` — `routine-daily-digest.timer` (0-token consolidated end-of-day Discord `#work-log` summary)
 
 ## CLI Commands
 ```bash
-python3 runner.py run --pass {audit|perf|legal|persona-e2e|script-anything} [--force] [--dry-run] [--no-discord] [--no-agy] [--no-ab] [--projects p1,p2]
+python3 runner.py run --pass {audit|perf|legal|persona-e2e|script-anything|git-sync} [--force] [--dry-run] [--no-discord] [--no-agy] [--no-ab] [--projects p1,p2]
 python3 runner.py digest [--date YYYY-MM-DD] [--dry-run] [--no-discord]
 python3 runner.py persona [--peek|--rotate|--history]
 python3 runner.py probe [--projects p1,p2] [--persona-mode default]

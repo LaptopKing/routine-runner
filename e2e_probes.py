@@ -15,7 +15,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from config import PRIORITY_PROJECTS, SCANNERS, SCRIPTS_DIR
+from config import PRIORITY_PROJECTS, SCANNERS, SCRIPTS_DIR, get_git_sync_projects
 
 
 def find_free_port() -> int:
@@ -941,7 +941,7 @@ def run_static_scanner(pass_key: str, project_name: str, project_path: Path) -> 
 
 def run_quick_repo_tests(project_name: str) -> dict[str, Any]:
     """Run fast, non-destructive verification tests for a single repository."""
-    spec = PRIORITY_PROJECTS[project_name]
+    spec = get_git_sync_projects()[project_name]
     root = spec.path
     if project_name == "getmynews":
         res = run_cmd(["bun", "run", "test"], cwd=root, timeout=180, env={"NODE_ENV": "test"})
@@ -966,6 +966,8 @@ def run_quick_repo_tests(project_name: str) -> dict[str, Any]:
         if not Path(pytest_bin).is_file():
             pytest_bin = shutil.which("pytest") or "pytest"
         res = run_cmd([pytest_bin, "-q", "tests/"], cwd=root, timeout=90)
+    elif project_name == "routine-runner":
+        res = run_cmd(["python3", "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"], cwd=root, timeout=60)
     else:
         return {"ok": True, "detail": "no configured tests"}
 

@@ -270,6 +270,16 @@ def build_pass_embed(run_record: dict[str, Any]) -> dict[str, Any]:
     fixes = run_record.get("fixes") or []
     error_msg = str(run_record.get("error") or "").strip()
 
+    git_sync = run_record.get("git_sync")
+    pushed_any = False
+    if isinstance(git_sync, dict) and git_sync.get("before"):
+        b_sync = git_sync.get("before") or {}
+        a_sync = git_sync.get("after") or b_sync
+        pushed_any = any(
+            (b_sync[r].get("ahead", 0) > a_sync.get(r, {}).get("ahead", 0))
+            for r in b_sync
+        )
+
     if status == "failed" or error_msg:
         color = COLOR_RED
         badge = "🔴 FAILED"
@@ -278,7 +288,7 @@ def build_pass_embed(run_record: dict[str, Any]) -> dict[str, Any]:
     ):
         color = COLOR_AMBER
         badge = "🟡 WARNINGS"
-    elif commits_total > 0 or fixes:
+    elif commits_total > 0 or pushed_any or fixes:
         color = COLOR_GREEN
         badge = "🟢 IMPROVED"
     elif findings:
@@ -342,7 +352,36 @@ def build_pass_embed(run_record: dict[str, Any]) -> dict[str, Any]:
     scans = run_record.get("scans") or {}
     skipped = run_record.get("skipped_repos") or {}
 
-    for proj_name in PRIORITY_PROJECTS:
+    if isinstance(git_sync, dict) and git_sync.get("before"):
+        b_sync = git_sync.get("before") or {}
+        a_sync = git_sync.get("after") or b_sync
+        gs_lines: list[str] = []
+        for repo_name, b_st in b_sync.items():
+            a_st = a_sync.get(repo_name) or b_st
+            b_dirty = len(b_st.get("dirty_files") or []) + len(b_st.get("untracked_files") or [])
+            a_dirty = len(a_st.get("dirty_files") or []) + len(a_st.get("untracked_files") or [])
+            b_ahead = b_st.get("ahead", 0)
+            a_ahead = a_st.get("ahead", 0)
+            if a_st.get("diverged"):
+                icon = "⚠️"
+                detail = f"diverged (+{a_ahead}/-{a_st.get('behind', 0)})"
+            elif not a_st.get("needs_action"):
+                icon = "✅"
+                detail = "clean & synced"
+            else:
+                icon = "🟡"
+                detail = f"dirty `{b_dirty}`→`{a_dirty}`, ahead `{b_ahead}`→`{a_ahead}`"
+            gs_lines.append(f"{icon} **{repo_name}** (`{a_st.get('branch') or 'HEAD'}`): {detail}")
+        if gs_lines:
+            fields.append(
+                {
+                    "name": "🔄 Git Sync Scoreboard",
+                    "value": "\n".join(gs_lines),
+                    "inline": False,
+                }
+            )
+    if not (isinstance(git_sync, dict) and git_sync.get("before")):
+      for proj_name in PRIORITY_PROJECTS:
         star = "★ " if PRIORITY_PROJECTS[proj_name].special_focus else ""
         if proj_name in skipped:
             scoreboard_lines.append(f"⏭️ **{star}{proj_name}**: skipped ({skipped[proj_name]})")
@@ -434,7 +473,7 @@ def build_pass_embed(run_record: dict[str, Any]) -> dict[str, Any]:
 
 
 def build_daily_rollup_embed(date_str: str, pass_records: list[dict[str, Any]]) -> dict[str, Any]:
-    """Build the 18:00 zero-token consolidated daily summary embed across all 5 passes."""
+    """Build the 18:00 zero-token consolidated daily summary embed across all 6 passes."""
     by_key = {str(r.get("pass_key")): r for r in pass_records}
     expected_order = [
         ("audit", "Pass 1 (02:00 Security & Maintenance)"),
@@ -442,6 +481,7 @@ def build_daily_rollup_embed(date_str: str, pass_records: list[dict[str, Any]]) 
         ("legal", "Pass 3 (10:00 Legal & Compliance)"),
         ("persona-e2e", "Pass 4 (14:00 Persona E2E Attack)"),
         ("script-anything", "Pass 5 (16:00 ScriptAnything Measure -> Improve -> Re-measure)"),
+        ("git-sync", "Pass 6 (17:30 Git Sync & Publish)"),
     ]
 
     pass_lines: list[str] = []

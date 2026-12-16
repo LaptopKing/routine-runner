@@ -225,3 +225,151 @@ def should_skip_repo_delta(
         return False, f"clean baseline expired ({age_days:.1f}d >= {max_skip_days}d)"
 
     return True, f"unchanged & clean ({age_days:.1f}d ago)"
+
+
+@dataclass(frozen=True)
+class GitSyncStatus:
+    """Repository working-tree and upstream publish status for daily git-sync."""
+
+    name: str
+    path: str
+    is_git: bool
+    branch: str
+    detached: bool
+    remotes: tuple[str, ...]
+    upstream: str
+    ahead: int
+    behind: int
+    dirty_files: tuple[str, ...]
+    untracked_files: tuple[str, ...]
+    unpushed_commits: tuple[dict[str, str], ...]
+    diff_stat: str
+    needs_action: bool
+    diverged: bool
+    fetch_error: str = ""
+
+
+def _parse_commit_log(output: str) -> tuple[dict[str, str], ...]:
+    commits: list[dict[str, str]] = []
+    for row in output.splitlines():
+        parts = row.split("\x1f", 1)
+        if len(parts) != 2:
+            continue
+        commits.append({"sha": parts[0].strip(), "subject": parts[1].strip()})
+    return tuple(commits)
+
+
+def inspect_repo_git_sync(name: str, repo_path: Path, *, fetch: bool = False) -> GitSyncStatus:
+    """Inspect uncommitted changes and unpushed/diverged commits for a repository."""
+    if not (repo_path / ".git").exists():
+        return GitSyncStatus(
+            name=name,
+            path=str(repo_path),
+            is_git=False,
+            branch="",
+            detached=False,
+            remotes=(),
+            upstream="",
+            ahead=0,
+            behind=0,
+            dirty_files=(),
+            untracked_files=(),
+            unpushed_commits=(),
+            diff_stat="",
+            needs_action=False,
+            diverged=False,
+        )
+
+    rem_res = _git(repo_path, "remote")
+    remotes = tuple(r.strip() for r in rem_res.stdout.splitlines() if r.strip()) if rem_res.returncode == 0 else ()
+
+    fetch_error = ""
+    if fetch and remotes:
+        try:
+            f_res = _git(repo_path, "fetch", "--prune", "--quiet", timeout=20)
+            if f_res.returncode != 0:
+                fetch_error = (f_res.stderr or f_res.stdout or f"git fetch exited {f_res.returncode}").strip()[:200]
+        except subprocess.TimeoutExpired:
+            fetch_error = "git fetch timed out (20s)"
+
+    head_res = _git(repo_path, "rev-parse", "HEAD")
+    has_head = head_res.returncode == 0 and bool(head_res.stdout.strip())
+
+    branch_res = _git(repo_path, "rev-parse", "--abbrev-ref", "HEAD")
+    branch = branch_res.stdout.strip() if branch_res.returncode == 0 else ""
+    detached = branch == "HEAD" or not branch
+
+    up_res = _git(repo_path, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
+    upstream = up_res.stdout.strip() if up_res.returncode == 0 else ""
+
+    status_res = _git(repo_path, "status", "--porcelain=v1")
+    porcelain = status_res.stdout if status_res.returncode == 0 else ""
+    dirty_files, untracked_files = _parse_porcelain(porcelain)
+
+    ahead = 0
+    behind = 0
+    unpushed_commits: tuple[dict[str, str], ...] = ()
+
+    if has_head and upstream:
+        ab_res = _git(repo_path, "rev-list", "--left-right", "--count", "@{u}...HEAD")
+        if ab_res.returncode == 0:
+            parts = ab_res.stdout.strip().split()
+            if len(parts) == 2:
+                try:
+                    behind = int(parts[0])
+                    ahead = int(parts[1])
+                except ValueError:
+                    behind, ahead = 0, 0
+        if ahead > 0:
+            log_res = _git(repo_path, "log", "--reverse", "--format=%h\x1f%s", "@{u}..HEAD", "-n", "20")
+            if log_res.returncode == 0:
+                unpushed_commits = _parse_commit_log(log_res.stdout)
+    elif has_head and remotes and not detached:
+        cnt_res = _git(repo_path, "rev-list", "--count", "HEAD")
+        if cnt_res.returncode == 0:
+            try:
+                ahead = int(cnt_res.stdout.strip())
+            except ValueError:
+                ahead = 0
+        if ahead > 0:
+            log_res = _git(repo_path, "log", "--reverse", "--format=%h\x1f%s", "-n", "10")
+            if log_res.returncode == 0:
+                unpushed_commits = _parse_commit_log(log_res.stdout)
+
+    diff_stat = ""
+    if dirty_files:
+        stat_parts: list[str] = []
+        d_res = _git(repo_path, "diff", "--stat", "HEAD") if has_head else _git(repo_path, "diff", "--stat")
+        if d_res.returncode == 0 and d_res.stdout.strip():
+            stat_parts.append(d_res.stdout.strip())
+        c_res = _git(repo_path, "diff", "--cached", "--stat")
+        if c_res.returncode == 0 and c_res.stdout.strip() and not has_head:
+            stat_parts.append(c_res.stdout.strip())
+        diff_stat = "\n".join(stat_parts)[:1500]
+
+    diverged = behind > 0 and ahead > 0
+    needs_action = bool(dirty_files or untracked_files or ahead > 0 or (remotes and not upstream and not detached))
+
+    return GitSyncStatus(
+        name=name,
+        path=str(repo_path),
+        is_git=True,
+        branch=branch,
+        detached=detached,
+        remotes=remotes,
+        upstream=upstream,
+        ahead=ahead,
+        behind=behind,
+        dirty_files=dirty_files,
+        untracked_files=untracked_files,
+        unpushed_commits=unpushed_commits,
+        diff_stat=diff_stat,
+        needs_action=needs_action,
+        diverged=diverged,
+        fetch_error=fetch_error,
+    )
+
+
+def inspect_all_git_sync(projects: dict[str, Any], *, fetch: bool = False) -> dict[str, GitSyncStatus]:
+    """Inspect git-sync status across all configured repositories."""
+    return {name: inspect_repo_git_sync(name, spec.path, fetch=fetch) for name, spec in projects.items()}

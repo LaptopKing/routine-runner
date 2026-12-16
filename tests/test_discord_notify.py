@@ -167,6 +167,41 @@ class TestDiscordNotify(unittest.TestCase):
         field_names = [f["name"] for f in e5["fields"]]
         self.assertIn("📊 Token / Time / Precision Scoreboard", field_names)
 
+        rec6 = {
+            **rec1,
+            "pass_key": "git-sync",
+            "pass_number": 6,
+            "pass_title": "Git Sync & Publish (Uncommitted & Unpushed)",
+            "status": "completed",
+            "git_sync": {
+                "before": {
+                    "routine-runner": {
+                        "branch": "master",
+                        "dirty_files": ["runner.py"],
+                        "untracked_files": [],
+                        "ahead": 1,
+                        "behind": 0,
+                        "diverged": False,
+                        "needs_action": True,
+                    }
+                },
+                "after": {
+                    "routine-runner": {
+                        "branch": "master",
+                        "dirty_files": [],
+                        "untracked_files": [],
+                        "ahead": 0,
+                        "behind": 0,
+                        "diverged": False,
+                        "needs_action": False,
+                    }
+                },
+            },
+        }
+        e6 = build_pass_embed(rec6)
+        self.assertEqual(e6["color"], COLOR_GREEN)
+        self.assertIn("🔄 Git Sync Scoreboard", [f["name"] for f in e6["fields"]])
+
         rollup_all = build_daily_rollup_embed(
             "2026-12-08",
             [
@@ -175,10 +210,12 @@ class TestDiscordNotify(unittest.TestCase):
                 {**rec1, "pass_key": "legal", "status": "completed"},
                 rec4,
                 rec5,
+                rec6,
             ],
         )
         self.assertEqual(rollup_all["color"], COLOR_GREEN)
         self.assertIn("Pass 5", rollup_all["fields"][0]["value"])
+        self.assertIn("Pass 6", rollup_all["fields"][0]["value"])
 
     def test_send_discord_embed_with_markdown_attachment(self) -> None:
         captured: dict[str, object] = {}

@@ -104,8 +104,34 @@ def render_pass_report_md(run_record: dict[str, Any]) -> str:
     probes = run_record.get("probes") or {}
     scans = run_record.get("scans") or {}
     quick_tests = run_record.get("quick_tests") or {}
+    git_sync = run_record.get("git_sync")
 
-    for name in PRIORITY_PROJECTS:
+    if isinstance(git_sync, dict) and git_sync.get("before"):
+        b_sync = git_sync.get("before") or {}
+        a_sync = git_sync.get("after") or b_sync
+        lines.extend([
+            "### Git Sync Scoreboard (Before -> After)",
+            "",
+            "| Repo | Branch | Dirty/Untracked | Ahead/Behind | Outcome |",
+            "| --- | --- | --- | --- | --- |",
+        ])
+        for repo_name, b_st in b_sync.items():
+            a_st = a_sync.get(repo_name) or b_st
+            b_dirty = len(b_st.get("dirty_files") or []) + len(b_st.get("untracked_files") or [])
+            a_dirty = len(a_st.get("dirty_files") or []) + len(a_st.get("untracked_files") or [])
+            b_ab = f"+{b_st.get('ahead', 0)}/-{b_st.get('behind', 0)}"
+            a_ab = f"+{a_st.get('ahead', 0)}/-{a_st.get('behind', 0)}"
+            if a_st.get("diverged"):
+                outcome = "diverged (manual rebase)"
+            elif not a_st.get("needs_action"):
+                outcome = "clean & synced"
+            else:
+                outcome = "open items"
+            lines.append(
+                f"| `{repo_name}` | `{a_st.get('branch') or 'DETACHED'}` | `{b_dirty}` -> `{a_dirty}` | `{b_ab}` -> `{a_ab}` | {outcome} |"
+            )
+    if not (isinstance(git_sync, dict) and git_sync.get("before")):
+      for name in PRIORITY_PROJECTS:
         if name in skipped:
             lines.append(f"- **{name}**: skipped ({skipped[name]})")
         elif name in probes:
@@ -213,7 +239,7 @@ def render_pass_report_md(run_record: dict[str, Any]) -> str:
 
 
 def render_daily_digest_md(date_str: str, pass_records: list[dict[str, Any]]) -> str:
-    """Render the consolidated daily Builder Review Markdown digest across all 5 passes."""
+    """Render the consolidated daily Builder Review Markdown digest across all 6 passes."""
     by_key = {str(r.get("pass_key")): r for r in pass_records}
     expected_order = [
         ("audit", "Pass 1 (02:00 Security & Maintenance)"),
@@ -221,6 +247,7 @@ def render_daily_digest_md(date_str: str, pass_records: list[dict[str, Any]]) ->
         ("legal", "Pass 3 (10:00 Legal & Compliance)"),
         ("persona-e2e", "Pass 4 (14:00 Real-World E2E & Daily Persona Attack)"),
         ("script-anything", "Pass 5 (16:00 ScriptAnything Measure -> Improve -> Re-measure)"),
+        ("git-sync", "Pass 6 (17:30 Git Sync & Publish)"),
     ]
 
     lines = [

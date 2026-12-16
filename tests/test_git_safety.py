@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from git_safety import collect_run_changes, should_skip_repo_delta, snapshot_repo
+from git_safety import collect_run_changes, inspect_repo_git_sync, should_skip_repo_delta, snapshot_repo
 
 
 def _git(repo: Path, *args: str) -> None:
@@ -100,6 +100,55 @@ class TestGitSafety(unittest.TestCase):
         db["audit"]["sample"]["checked_at"] = (now - dt.timedelta(days=8)).isoformat()
         skip_old, _ = should_skip_repo_delta("sample", "audit", snap.fingerprint, db, phase1_ok=True, max_skip_days=7, now=now)
         self.assertFalse(skip_old)
+
+    def test_inspect_repo_git_sync_states(self) -> None:
+        # 1. No upstream yet
+        st_no_up = inspect_repo_git_sync("sample", self.repo)
+        self.assertTrue(st_no_up.is_git)
+        self.assertEqual(st_no_up.upstream, "")
+
+        # 2. Add bare remote and push -> clean & synced
+        bare = Path(self.tmp.name) / "origin.git"
+        subprocess.run(["git", "init", "--bare", str(bare)], check=True, capture_output=True, text=True)
+        _git(self.repo, "remote", "add", "origin", str(bare))
+        branch = inspect_repo_git_sync("sample", self.repo).branch
+        _git(self.repo, "push", "-u", "origin", branch)
+
+        st_clean = inspect_repo_git_sync("sample", self.repo)
+        self.assertFalse(st_clean.needs_action)
+        self.assertEqual(st_clean.ahead, 0)
+        self.assertEqual(st_clean.behind, 0)
+
+        # 3. Dirty + untracked
+        (self.repo / "tracked.txt").write_text("v2\n", encoding="utf-8")
+        (self.repo / "new_file.txt").write_text("hi\n", encoding="utf-8")
+        st_dirty = inspect_repo_git_sync("sample", self.repo)
+        self.assertTrue(st_dirty.needs_action)
+        self.assertEqual(st_dirty.dirty_files, ("tracked.txt",))
+        self.assertEqual(st_dirty.untracked_files, ("new_file.txt",))
+
+        # 4. Commit -> ahead=1
+        _git(self.repo, "add", "tracked.txt", "new_file.txt")
+        _git(self.repo, "commit", "-m", "local commit")
+        st_ahead = inspect_repo_git_sync("sample", self.repo)
+        self.assertTrue(st_ahead.needs_action)
+        self.assertEqual(st_ahead.ahead, 1)
+        self.assertEqual(len(st_ahead.unpushed_commits), 1)
+
+        # 5. Diverged (clone, commit & push to bare, then fetch)
+        clone_dir = Path(self.tmp.name) / "other"
+        subprocess.run(["git", "clone", str(bare), str(clone_dir)], check=True, capture_output=True, text=True)
+        _git(clone_dir, "config", "user.email", "other@example.com")
+        _git(clone_dir, "config", "user.name", "Other")
+        (clone_dir / "other.txt").write_text("remote\n", encoding="utf-8")
+        _git(clone_dir, "add", "other.txt")
+        _git(clone_dir, "commit", "-m", "remote commit")
+        _git(clone_dir, "push", "origin", branch)
+
+        st_div = inspect_repo_git_sync("sample", self.repo, fetch=True)
+        self.assertTrue(st_div.diverged)
+        self.assertEqual(st_div.ahead, 1)
+        self.assertEqual(st_div.behind, 1)
 
 
 if __name__ == "__main__":

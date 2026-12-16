@@ -110,8 +110,48 @@ class TestReports(unittest.TestCase):
 
         digest_md = render_daily_digest_md("2026-12-09", [rec])
         self.assertIn("# Daily Builder Review Digest — 2026-12-09", digest_md)
+        self.assertIn("Pass 6 (17:30 Git Sync & Publish)", digest_md)
         self.assertIn("abc1234", digest_md)
         self.assertIn("Add instant delivery mode", digest_md)
+
+        git_sync_rec = {
+            "date": "2026-12-09",
+            "pass_key": "git-sync",
+            "pass_number": 6,
+            "pass_title": "Git Sync & Publish (Uncommitted & Unpushed)",
+            "status": "completed",
+            "model": "gemini-pro-orchestrator-neon",
+            "duration_s": 12.0,
+            "agy_usage": {"total_tokens": 1200},
+            "summary": "Committed and pushed routine-runner.",
+            "git_sync": {
+                "before": {
+                    "routine-runner": {
+                        "branch": "master",
+                        "dirty_files": ["runner.py"],
+                        "untracked_files": [],
+                        "ahead": 1,
+                        "behind": 0,
+                        "diverged": False,
+                        "needs_action": True,
+                    }
+                },
+                "after": {
+                    "routine-runner": {
+                        "branch": "master",
+                        "dirty_files": [],
+                        "untracked_files": [],
+                        "ahead": 0,
+                        "behind": 0,
+                        "diverged": False,
+                        "needs_action": False,
+                    }
+                },
+            },
+        }
+        gs_md = render_pass_report_md(git_sync_rec)
+        self.assertIn("### Git Sync Scoreboard (Before -> After)", gs_md)
+        self.assertIn("clean & synced", gs_md)
 
         with tempfile.TemporaryDirectory() as tmp:
             out = write_report(Path(tmp) / "sub" / "report.md", md)

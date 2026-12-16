@@ -123,6 +123,81 @@ class TestRunner(unittest.TestCase):
                 self.assertIn("sa_metrics", saved)
                 self.assertTrue(Path(saved["report_path"]).is_file())
 
+    def test_run_git_sync_no_agy_dry_run_and_skipped_delta(self) -> None:
+        from git_safety import GitSyncStatus
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            runs_dir = tpath / "runs"
+            reports_dir = tpath / "reports"
+            logs_dir = tpath / "logs"
+            lock_path = tpath / "routine.lock"
+
+            dirty_status = {
+                "routine-runner": GitSyncStatus(
+                    name="routine-runner",
+                    path=str(tpath),
+                    is_git=True,
+                    branch="master",
+                    detached=False,
+                    remotes=("origin",),
+                    upstream="origin/master",
+                    ahead=1,
+                    behind=0,
+                    dirty_files=("runner.py",),
+                    untracked_files=(),
+                    unpushed_commits=({"sha": "abc1234", "subject": "feat: add git-sync"},),
+                    diff_stat="1 file changed",
+                    needs_action=True,
+                    diverged=False,
+                )
+            }
+            clean_status = {
+                "routine-runner": GitSyncStatus(
+                    name="routine-runner",
+                    path=str(tpath),
+                    is_git=True,
+                    branch="master",
+                    detached=False,
+                    remotes=("origin",),
+                    upstream="origin/master",
+                    ahead=0,
+                    behind=0,
+                    dirty_files=(),
+                    untracked_files=(),
+                    unpushed_commits=(),
+                    diff_stat="",
+                    needs_action=False,
+                    diverged=False,
+                )
+            }
+
+            with (
+                patch.object(runner, "RUNS_DIR", runs_dir),
+                patch.object(runner, "REPORTS_DIR", reports_dir),
+                patch.object(runner, "LOGS_DIR", logs_dir),
+                patch.object(runner, "LOCK_PATH", lock_path),
+                patch.object(runner, "inspect_all_git_sync", return_value=dirty_status),
+            ):
+                rc = runner.main(["run", "--pass", "git-sync", "--no-agy", "--dry-run", "--projects", "routine-runner"])
+                self.assertEqual(rc, 0)
+                saved = json.loads(next(runs_dir.glob("*/pass-git-sync.json")).read_text(encoding="utf-8"))
+                self.assertEqual(saved["status"], "completed")
+                self.assertIn("git_sync", saved)
+                self.assertTrue(Path(saved["report_path"]).is_file())
+
+            with (
+                patch.object(runner, "RUNS_DIR", runs_dir),
+                patch.object(runner, "REPORTS_DIR", reports_dir),
+                patch.object(runner, "LOGS_DIR", logs_dir),
+                patch.object(runner, "LOCK_PATH", lock_path),
+                patch.object(runner, "inspect_all_git_sync", return_value=clean_status),
+            ):
+                rc_skip = runner.main(["run", "--pass", "git-sync", "--no-agy", "--dry-run", "--projects", "routine-runner"])
+                self.assertEqual(rc_skip, 0)
+                saved_skip = json.loads(next(runs_dir.glob("*/pass-git-sync.json")).read_text(encoding="utf-8"))
+                self.assertEqual(saved_skip["status"], "skipped_delta")
+
 
 if __name__ == "__main__":
     unittest.main()

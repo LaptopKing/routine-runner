@@ -32,6 +32,7 @@ from config import (
     ProjectSpec,
     detect_power_governor,
     ensure_runtime_dirs,
+    get_git_sync_projects,
     resolve_pass_key,
 )
 from discord_notify import (
@@ -53,9 +54,11 @@ from e2e_probes import (
     run_static_scanner,
 )
 from git_safety import (
+    GitSyncStatus,
     RepoChanges,
     RepoSnapshot,
     collect_run_changes,
+    inspect_all_git_sync,
     should_skip_repo_delta,
     snapshot_all,
 )
@@ -120,21 +123,22 @@ def release_lock(fh: Any | None) -> None:
         pass
 
 
-def parse_projects_arg(raw: str | None) -> dict[str, ProjectSpec]:
-    """Filter PRIORITY_PROJECTS by comma-separated CLI project names."""
+def parse_projects_arg(raw: str | None, *, include_git_sync_extras: bool = False) -> dict[str, ProjectSpec]:
+    """Filter project inventory by comma-separated CLI project names."""
+    pool = get_git_sync_projects() if include_git_sync_extras else PRIORITY_PROJECTS
     if not raw or not raw.strip():
-        return dict(PRIORITY_PROJECTS)
+        return dict(pool)
     selected: dict[str, ProjectSpec] = {}
     for token in raw.split(","):
         name = token.strip()
         if not name:
             continue
-        if name not in PRIORITY_PROJECTS:
-            valid = ", ".join(PRIORITY_PROJECTS.keys())
+        if name not in pool:
+            valid = ", ".join(pool.keys())
             raise ValueError(f"Unknown project '{name}'. Valid projects: {valid}")
-        selected[name] = PRIORITY_PROJECTS[name]
+        selected[name] = pool[name]
     if not selected:
-        return dict(PRIORITY_PROJECTS)
+        return dict(pool)
     return selected
 
 
@@ -737,11 +741,211 @@ def _run_script_anything_pass(
     return 1 if run_record["status"] == "failed" else 0
 
 
+def _build_git_sync_prompt(
+    *,
+    date_str: str,
+    active_names: list[str],
+    clean_repos: dict[str, str],
+    sync_before: dict[str, GitSyncStatus],
+    selected_projects: dict[str, ProjectSpec],
+) -> str:
+    """Build a structured Phase 2 prompt for Pass 6 (git-sync) triage, commit, and push."""
+    spec = PASS_SPECS["git-sync"]
+    power_mode, max_subagents = detect_power_governor()
+    lines: list[str] = [
+        f"You are running Daily Pass {spec.number}/{len(PASS_SPECS)}: **{spec.title}** on `{date_str}`.",
+        f"Active repositories with uncommitted or unpublished changes: {', '.join(active_names)}.",
+        f"Hardware Power Governor: `{power_mode}` — max `{max_subagents}` subagent(s) at once if needed.",
+    ]
+    if clean_repos:
+        lines.append("Already clean & synced repos (skipped): " + ", ".join(f"`{k}`" for k in clean_repos))
+
+    lines.extend([
+        "",
+        "### Git Sync Triage & Safety Rules",
+        "- Review `git status` and `git diff` (and inspect untracked files) in each active repository before staging anything.",
+        "- **NEVER** commit secrets/credentials (`.env`, `*.pem`, `*.key`, tokens), build/runtime/cache artifacts (`node_modules/`, `.venv/`, `__pycache__/`, `target/`, `state/`, `logs/`, untracked `reports/`), or broken/half-finished WIP. Leave those unstaged and log them in `findings` (`status: \"open\"`) and `followups`.",
+        "- Stage ONLY verified clean files explicitly by path (`git add path/to/file`; **NEVER** `git add -A` or `git add .`).",
+        "- Run the repository's unit tests before committing:",
+        "  - `cephalo`: `/home/strider/projects/cephalo/.venv/bin/pytest -q tests/test_mcp_server.py tests/test_token_efficiency.py tests/test_memory_cleaner.py`",
+        "  - `getmynews`: `bun run test` (with `NODE_ENV=test`)",
+        "  - `quadrel`: `/home/strider/projects/quadrel/.venv/bin/python -m unittest discover -s tests -p 'test_*.py'`",
+        "  - `code-audit` / `code-performance` / `code-legal`: `python3 -m unittest discover -s scripts -p 'test_*.py'`",
+        "  - `script-anything`: `/home/strider/projects/cephalo/.venv/bin/pytest -q tests/`",
+        "  - `routine-runner`: `python3 -m unittest discover -s tests -p 'test_*.py'`",
+        "- If tests fail, do NOT commit broken work; report it as an open finding.",
+        "- Commit clean, complete changes with concise conventional commit messages.",
+        "- **NEVER** force-push (`--force` or `--force-with-lease` are strictly forbidden) and **NEVER** commit or push on a detached HEAD.",
+        "- Push cleanly when `behind == 0` and `ahead > 0` (`git push`, or `git push -u origin <branch>` if no upstream).",
+        "- If `behind > 0` (diverged), do NOT force-push; only attempt `git pull --rebase` when the worktree is clean and abort immediately (`git rebase --abort`) on any conflict, logging the divergence as an open finding and followup.",
+        "- Do NOT make unrelated code edits.",
+        "",
+        "### Phase 1 Git Sync Inventory",
+    ])
+
+    for name in active_names:
+        st = sync_before[name]
+        lines.append(f"#### `{name}` (`{selected_projects[name].path}`)")
+        lines.append(
+            f"- Branch: `{st.branch or 'DETACHED'}` (detached=`{st.detached}`) | "
+            f"Upstream: `{st.upstream or 'NONE'}` | Ahead=`{st.ahead}` Behind=`{st.behind}` Diverged=`{st.diverged}`"
+        )
+        if st.fetch_error:
+            lines.append(f"- Fetch note: `{st.fetch_error}`")
+        if st.unpushed_commits:
+            sample = "; ".join(f"`{c['sha']}` {c['subject']}" for c in st.unpushed_commits[:8])
+            lines.append(f"- Unpushed commits: {sample}")
+        if st.dirty_files:
+            lines.append(f"- Dirty tracked files ({len(st.dirty_files)}): {', '.join(st.dirty_files[:20])}")
+        if st.untracked_files:
+            lines.append(f"- Untracked files ({len(st.untracked_files)}): {', '.join(st.untracked_files[:20])}")
+        if st.diff_stat:
+            lines.append("```text\n" + st.diff_stat + "\n```")
+
+    lines.extend([
+        "",
+        "### Required Final Output Format",
+        "Finish with a concise explanation AND end your response with a fenced ```json block matching this schema:",
+        "```json",
+        "{",
+        '  "summary": "1-2 sentence overview of what was committed, pushed, or left open",',
+        '  "findings": [',
+        "    {",
+        '      "project": "repo-name",',
+        '      "area": "git_sync",',
+        '      "severity": "high|medium|low",',
+        '      "journey": "branch / working tree",',
+        '      "evidence": "concrete observation (e.g. diverged branch, skipped secret/WIP, test failure)",',
+        '      "impact": "why it matters",',
+        '      "fix": "action taken or proposed",',
+        '      "status": "fixed|open"',
+        "    }",
+        "  ],",
+        '  "fixes": ["concrete commit or push completed (max 8)"],',
+        '  "feature_and_logic_proposals": [],',
+        '  "followups": ["remaining unpushed/diverged/WIP item if any (max 6)"]',
+        "}",
+        "```",
+    ])
+    return "\n".join(lines)
+
+
+def _run_git_sync_pass(
+    *,
+    args: argparse.Namespace,
+    spec: Any,
+    selected_projects: dict[str, ProjectSpec],
+    before_snapshots: dict[str, RepoSnapshot],
+    run_record: dict[str, Any],
+    date_str: str,
+    run_start: float,
+) -> int:
+    before_sync = inspect_all_git_sync(selected_projects, fetch=True)
+    active_names: list[str] = []
+    clean_repos: dict[str, str] = {}
+    for name, st in before_sync.items():
+        if st.needs_action:
+            active_names.append(name)
+        else:
+            clean_repos[name] = "clean & synced"
+
+    run_record["skipped_repos"] = clean_repos
+    run_record["git_sync"] = {
+        "before": {k: asdict(v) for k, v in before_sync.items()},
+        "after": {},
+    }
+
+    if not active_names and not args.force:
+        run_record["status"] = "skipped_delta"
+        run_record["summary"] = (
+            f"All {len(selected_projects)} repositories are clean and synced with origin; "
+            "Phase 2 LLM triage skipped (0 tokens)."
+        )
+        run_record["git_sync"]["after"] = run_record["git_sync"]["before"]
+        run_record["duration_s"] = round(time.monotonic() - run_start, 2)
+        report_path = _write_and_attach_report(run_record, date_str)
+        _save_json_atomic(RUNS_DIR / date_str / f"pass-{spec.key}.json", run_record)
+        embed = build_pass_embed(run_record)
+        discord_res = {"ok": True, "skipped": True}
+        if not args.no_discord:
+            discord_res = send_discord_embed(embed, attachment_path=report_path, dry_run=args.dry_run)
+        print(json.dumps({"run": run_record, "discord": discord_res, "embed": embed}, indent=2, ensure_ascii=False))
+        return 0
+
+    if not args.no_agy and active_names:
+        prompt = _build_git_sync_prompt(
+            date_str=date_str,
+            active_names=active_names,
+            clean_repos=clean_repos,
+            sync_before=before_sync,
+            selected_projects=selected_projects,
+        )
+        agy_log = LOGS_DIR / "runs" / date_str / f"pass-{spec.key}-agy.log"
+        agy_res = invoke_agy(
+            prompt=prompt,
+            active_paths=[selected_projects[n].path for n in active_names],
+            timeout_s=spec.timeout_s,
+            log_path=agy_log,
+        )
+        run_record["agy_usage"] = agy_res.get("usage") or {}
+        run_record["conversation_id"] = agy_res.get("conversation_id") or ""
+        parsed = agy_res.get("parsed_summary") or {}
+        _apply_parsed_summary(run_record, parsed)
+        if not agy_res.get("ok"):
+            run_record["error"] = agy_res.get("error") or "agy invocation failed"
+            run_record["status"] = "failed"
+    else:
+        dirty_cnt = sum(1 for n in active_names if before_sync[n].dirty_files or before_sync[n].untracked_files)
+        ahead_cnt = sum(1 for n in active_names if before_sync[n].ahead > 0)
+        run_record["summary"] = (
+            f"Dry/Phase-1-only git-sync inspection (--no-agy): {len(active_names)}/{len(selected_projects)} "
+            f"repos need attention (dirty={dirty_cnt}, unpushed={ahead_cnt})."
+        )
+
+    after_sync = inspect_all_git_sync(selected_projects, fetch=False)
+    run_record["git_sync"]["after"] = {k: asdict(v) for k, v in after_sync.items()}
+
+    repo_changes = collect_run_changes(selected_projects, before_snapshots)
+    for rc in repo_changes.values():
+        rc.dirty_overlap_warning = []
+    run_record["repo_changes"] = _serialize_repo_changes(repo_changes)
+
+    if run_record["status"] == "running":
+        if not args.no_agy and any(after_sync[n].ahead > 0 or after_sync[n].diverged for n in active_names):
+            run_record["status"] = "partial"
+        else:
+            run_record["status"] = "completed"
+
+    run_record["duration_s"] = round(time.monotonic() - run_start, 2)
+    report_path = _write_and_attach_report(run_record, date_str)
+    _save_json_atomic(RUNS_DIR / date_str / f"pass-{spec.key}.json", run_record)
+
+    commits_count = sum(len(rc.commits) for rc in repo_changes.values())
+    pushed_any = any(
+        before_sync[n].ahead > after_sync[n].ahead or (len(repo_changes[n].commits) > 0 and after_sync[n].ahead == 0)
+        for n in active_names
+    )
+    if not args.dry_run and (commits_count > 0 or pushed_any or run_record["findings"] or run_record["fixes"]):
+        _record_to_cephalo(
+            f"Daily Pass {spec.number}/{len(PASS_SPECS)} ({spec.title}) [{date_str}]: "
+            f"status={run_record['status']}, commits={commits_count}. " + (run_record.get("summary") or ""),
+            "git_sync",
+        )
+
+    embed = build_pass_embed(run_record)
+    discord_res = {"ok": True, "skipped": True}
+    if not args.no_discord:
+        discord_res = send_discord_embed(embed, attachment_path=report_path, dry_run=args.dry_run)
+
+    print(json.dumps({"run": run_record, "discord": discord_res, "embed": embed}, indent=2, ensure_ascii=False))
+    return 1 if run_record["status"] == "failed" else 0
+
+
 def run_pass(args: argparse.Namespace) -> int:
     ensure_runtime_dirs()
     pass_key = resolve_pass_key(args.pass_name)
     spec = PASS_SPECS[pass_key]
-    selected_projects = parse_projects_arg(args.projects)
+    selected_projects = parse_projects_arg(args.projects, include_git_sync_extras=(pass_key == "git-sync"))
 
     now_local = dt.datetime.now()
     date_str = now_local.date().isoformat()
@@ -799,6 +1003,17 @@ def run_pass(args: argparse.Namespace) -> int:
             return _run_script_anything_pass(
                 args=args,
                 spec=spec,
+                before_snapshots=before_snapshots,
+                run_record=run_record,
+                date_str=date_str,
+                run_start=run_start,
+            )
+
+        if pass_key == "git-sync":
+            return _run_git_sync_pass(
+                args=args,
+                spec=spec,
+                selected_projects=selected_projects,
                 before_snapshots=before_snapshots,
                 run_record=run_record,
                 date_str=date_str,
@@ -1057,8 +1272,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="Routine Runner — Scheduled multi-pass & Persona E2E orchestrator")
     sub = ap.add_subparsers(dest="command", required=True)
 
-    run_p = sub.add_parser("run", help="Run a scheduled pass (audit|perf|legal|persona-e2e|script-anything or 1..5)")
-    run_p.add_argument("--pass", dest="pass_name", required=True, help="Pass name or number (audit|perf|legal|persona-e2e|script-anything|1..5)")
+    run_p = sub.add_parser("run", help="Run a scheduled pass (audit|perf|legal|persona-e2e|script-anything|git-sync or 1..6)")
+    run_p.add_argument("--pass", dest="pass_name", required=True, help="Pass name or number (audit|perf|legal|persona-e2e|script-anything|git-sync|1..6)")
     run_p.add_argument("--force", action="store_true", help="Ignore delta-skip baseline and force Phase 2 execution")
     run_p.add_argument("--dry-run", action="store_true", help="Do not post live to Discord or record to Cephalo")
     run_p.add_argument("--no-discord", action="store_true", help="Skip Discord notification")

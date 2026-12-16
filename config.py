@@ -192,6 +192,22 @@ PRIORITY_PROJECTS: dict[str, ProjectSpec] = {
 }
 
 
+GIT_SYNC_EXTRA_PROJECTS: dict[str, ProjectSpec] = {
+    "routine-runner": ProjectSpec(
+        name="routine-runner",
+        path=ROOT_DIR,
+        special_focus=False,
+        surfaces=("cli-dx", "systemd"),
+        description="Scheduled multi-pass builder review, E2E probe, and git-sync orchestrator.",
+    ),
+}
+
+
+def get_git_sync_projects() -> dict[str, ProjectSpec]:
+    """Return all priority projects plus routine-runner itself for git-sync."""
+    return {**PRIORITY_PROJECTS, **GIT_SYNC_EXTRA_PROJECTS}
+
+
 @dataclass(frozen=True)
 class PassSpec:
     """Schedule pass definition and execution constraints."""
@@ -257,6 +273,16 @@ PASS_SPECS: dict[str, PassSpec] = {
         timeout_s=1500,
         scanner_key=None,
     ),
+    "git-sync": PassSpec(
+        key="git-sync",
+        number=6,
+        title="Git Sync & Publish (Uncommitted & Unpushed)",
+        cron_label="17:30",
+        delta_skip=False,
+        max_skip_days=0,
+        timeout_s=1500,
+        scanner_key=None,
+    ),
 }
 
 PASS_ALIASES: dict[str, str] = {
@@ -273,6 +299,11 @@ PASS_ALIASES: dict[str, str] = {
     "5": "script-anything",
     "script-anything": "script-anything",
     "sa": "script-anything",
+    "6": "git-sync",
+    "git-sync": "git-sync",
+    "sync": "git-sync",
+    "git": "git-sync",
+    "publish": "git-sync",
 }
 
 
@@ -281,7 +312,7 @@ def resolve_pass_key(raw: str) -> str:
     key = PASS_ALIASES.get(raw.strip().lower())
     if not key:
         valid = ", ".join(PASS_SPECS.keys())
-        raise ValueError(f"Unknown pass '{raw}'. Expected one of: {valid} (or 1..5).")
+        raise ValueError(f"Unknown pass '{raw}'. Expected one of: {valid} (or 1..6).")
     return key
 
 
