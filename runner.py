@@ -1572,15 +1572,16 @@ def cmd_daemon(args: argparse.Namespace) -> int:
     ensure_runtime_dirs()
 
     def _run_pass_fn(pass_name: str, *, projects: str = "", dry_run: bool = False, no_discord: bool = False) -> int:
-        ns = argparse.Namespace(
-            pass_name=pass_name,
-            force=False,
-            dry_run=dry_run,
-            no_discord=no_discord,
-            no_agy=False,
-            projects=projects,
-        )
-        return run_pass(ns)
+        script_path = Path(__file__).resolve()
+        cmd = [sys.executable, str(script_path), "run", "--pass", pass_name]
+        if projects:
+            cmd.extend(["--projects", projects])
+        if dry_run:
+            cmd.append("--dry-run")
+        if no_discord:
+            cmd.append("--no-discord")
+        proc = subprocess.run(cmd, cwd=str(script_path.parent))
+        return int(proc.returncode)
 
     return run_daemon_loop(
         run_pass_fn=_run_pass_fn,

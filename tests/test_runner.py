@@ -249,6 +249,45 @@ class TestRunner(unittest.TestCase):
             self.assertFalse(res["ok"])
             self.assertIn("agy status=ERROR: Individual quota reached", res["error"])
 
+    def test_cmd_daemon_invokes_pass_in_subprocess(self) -> None:
+        captured: dict[str, object] = {}
+
+        def _fake_loop(**kwargs):
+            fn = kwargs["run_pass_fn"]
+            captured["rc"] = fn("audit", projects="demo-app", dry_run=True, no_discord=True)
+            return 0
+
+        fake_proc = runner.subprocess.CompletedProcess(args=["python3"], returncode=7)
+        args = runner.argparse.Namespace(
+            poll_seconds=60,
+            once=True,
+            dry_run=True,
+            no_discord=True,
+            max_daily_tokens=1000,
+            cooldown_minutes=30,
+        )
+        with (
+            patch.object(runner, "ensure_runtime_dirs"),
+            patch.object(runner, "run_daemon_loop", side_effect=_fake_loop),
+            patch.object(runner.subprocess, "run", return_value=fake_proc) as mock_run,
+        ):
+            rc = runner.cmd_daemon(args)
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(captured["rc"], 7)
+        expected_cmd = [
+            runner.sys.executable,
+            str(Path(runner.__file__).resolve()),
+            "run",
+            "--pass",
+            "audit",
+            "--projects",
+            "demo-app",
+            "--dry-run",
+            "--no-discord",
+        ]
+        mock_run.assert_called_once_with(expected_cmd, cwd=str(Path(runner.__file__).resolve().parent))
+
 
 if __name__ == "__main__":
     unittest.main()
